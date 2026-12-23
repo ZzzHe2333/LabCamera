@@ -372,7 +372,7 @@ fun CameraScreen(
         Text(status, Modifier.fillMaxWidth().padding(top = 4.dp), style = MaterialTheme.typography.bodySmall,
             color = if (error != null || cameraError != null || state is CaptureState.Failed) MaterialTheme.colorScheme.error else Muted,
             maxLines = 3, overflow = TextOverflow.Ellipsis)
-        Text("DCIM/LabCamera/" + if (validId) FileNameGenerator.safeId(id) else "编号",
+        Text(FileNameGenerator.DIRECTORY,
             style = MaterialTheme.typography.labelSmall, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 
