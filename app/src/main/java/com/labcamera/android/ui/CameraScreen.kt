@@ -1,6 +1,7 @@
 package com.labcamera.android.ui
 
 import android.content.Intent
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -141,6 +142,11 @@ fun CameraScreen(
     }
     val preview = remember(permissionGranted) {
         if (permissionGranted) PreviewView(context).apply {
+            // Keep the transformed camera texture inside the current viewport.
+            clipChildren = true
+            addOnLayoutChangeListener { view, left, top, right, bottom, _, _, _, _ ->
+                view.clipBounds = android.graphics.Rect(0, 0, right - left, bottom - top)
+            }
             scaleType = PreviewView.ScaleType.FILL_CENTER
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         } else null
@@ -212,6 +218,9 @@ fun CameraScreen(
             update(settings.copy(selfie=!front, flash=ImageCapture.FLASH_MODE_OFF))
         } catch (e: Exception) { error = "切换失败" }
     }
+    fun cycleRatio() {
+        if (!busy) update(settings.copy(ratio = (settings.ratio + 1) % ratios.size))
+    }
     fun album() {
         runCatching {
             context.startActivity(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_GALLERY))
@@ -238,7 +247,12 @@ fun CameraScreen(
                     Modifier.background(Panel,CircleShape).padding(4.dp))
             }
             Text(ratios[settings.ratio] + if(settings.geo) " · 定位" else "",
-                Modifier.align(Alignment.CenterEnd).clickable(enabled=!busy){page="比例"}.padding(8.dp),color=Mint)
+                Modifier.align(Alignment.CenterEnd).combinedClickable(
+                    enabled = !busy,
+                    onLongClickLabel = "设置比例",
+                    onLongClick = { expanded = false; page = "比例" },
+                    onClick = { cycleRatio() }
+                ).padding(horizontal = 12.dp, vertical = 14.dp),color=Mint)
         }
     }
     if (expanded) androidx.activity.compose.BackHandler { expanded=false }
@@ -259,7 +273,7 @@ fun CameraScreen(
                             .combinedClickable(onLongClick={detail()},onClick={
                                 when(i) {
                                     0 -> update(settings.copy(flash=(flash+1)%3))
-                                    1 -> update(settings.copy(ratio=(settings.ratio+1)%3))
+                                    1 -> cycleRatio()
                                     2 -> update(settings.copy(geo=!settings.geo))
                                     3 -> update(settings.copy(fast=!settings.fast))
                                     4 -> update(settings.copy(grid=!settings.grid))
@@ -282,9 +296,9 @@ fun CameraScreen(
             val aspect = if (LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) r else 1f/r
             val width = minOf(maxWidth, maxHeight * aspect)
             val height = width / aspect
-            Box(Modifier.size(width, height).background(Color.Black, RoundedCornerShape(4.dp))) {
+            Box(Modifier.size(width, height).clipToBounds().background(Color.Black)) {
                 if (preview != null) {
-                    AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
+                    AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize().clipToBounds())
                     var now by remember { mutableStateOf(Instant.now()) }
                     LaunchedEffect(settings.date) {
                         if (settings.date) while (true) { now = Instant.now(); delay(1000) }
