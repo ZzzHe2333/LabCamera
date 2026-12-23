@@ -18,6 +18,27 @@ import java.net.URL
 import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
 
+// Re-encode only the chat copy. Leave the original and WebDAV bytes untouched.
+private fun chatCopy(context: Context, photo: Uri): ByteArray {
+    val source = android.graphics.ImageDecoder.createSource(context.contentResolver, photo)
+    val bitmap = android.graphics.ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+        decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+        val size = info.size
+        val scale = minOf(1f, 1920f / maxOf(size.width, size.height))
+        decoder.setTargetSize((size.width * scale).toInt().coerceAtLeast(1),
+            (size.height * scale).toInt().coerceAtLeast(1))
+    }
+    try {
+        val buffer = java.io.ByteArrayOutputStream()
+        for (quality in listOf(94,85,72,55,40)) {
+            buffer.reset()
+            check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, buffer))
+            if (buffer.size() <= 2097152) return buffer.toByteArray()
+        }
+        error("图片过大")
+    } finally { bitmap.recycle() }
+}
+
 private fun send(context: Context, photo: Uri, name: String, fields: List<String>, robot: Boolean): String {
     val (folder, user, password, hook) = fields
     val url = if (robot) {
@@ -38,15 +59,7 @@ private fun send(context: Context, photo: Uri, name: String, fields: List<String
         conn.doOutput = true
         context.contentResolver.openInputStream(photo)!!.use { input ->
             if (robot) {
-                val bytes = java.io.ByteArrayOutputStream()
-                val buf = ByteArray(8192)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    if (bytes.size() + n > 2097152) return "图片超过 2 MB，请用 WebDAV 或降低 JPEG 质量"
-                    bytes.write(buf, 0, n)
-                }
-                val data = bytes.toByteArray()
+                val data = chatCopy(context,photo)
                 val md5 = MessageDigest.getInstance("MD5").digest(data).joinToString("") { "%02x".format(it) }
                 val image = JSONObject().put("base64", Base64.encodeToString(data, Base64.NO_WRAP)).put("md5",md5)
                 conn.requestMethod = "POST"
@@ -103,7 +116,7 @@ fun Upload(close: () -> Unit) {
     AlertDialog(onDismissRequest = { if (!busy) close() }, title = { Text("上传最近拍摄") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             Text(name.ifEmpty { "请先拍摄照片" })
-            Text("原图可能含位置。点发送将直接上传至对应目录或群聊。")
+            Text("WebDAV 发送原图，可能含位置。企业微信发送最长边 1920 像素的压缩副本。")
             labels.forEachIndexed { i,label ->
                 OutlinedTextField(fields[i],{fields[i]=it},enabled=!busy,singleLine=true,label={Text(label)},
                     visualTransformation=if(i>=2) PasswordVisualTransformation() else VisualTransformation.None)

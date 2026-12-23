@@ -1,6 +1,8 @@
 package com.labcamera.android.ui
 
 import android.content.Intent
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.combinedClickable
@@ -108,13 +110,18 @@ fun CameraScreen(
         error = null
     }
     val permission = android.Manifest.permission.ACCESS_COARSE_LOCATION
+    var allowed by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, permission) == 0) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit, lifecycleOwner = lifecycleOwner) {
+        allowed = ContextCompat.checkSelfPermission(context, permission) == 0
+        onPauseOrDispose { }
+    }
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        allowed = it
         if (!it) {
             update(settings.copy(geo=false))
             error = "未授权位置，照片不带坐标"
         }
     }
-    val allowed = ContextCompat.checkSelfPermission(context, permission) == 0
     LaunchedEffect(settings.geo) {
         if (settings.geo && !allowed) request.launch(permission)
     }
@@ -325,10 +332,18 @@ fun CameraScreen(
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick=::album,modifier=Modifier.size(56.dp).background(Panel,CircleShape)) {
-                Icon(Icons.Default.List,"打开相册")
+                Canvas(Modifier.size(26.dp).semantics { contentDescription = "打开相册" }) {
+                    val u=size.width/24f
+                    drawRoundRect(Color.White,cornerRadius=androidx.compose.ui.geometry.CornerRadius(4*u),
+                        style=androidx.compose.ui.graphics.drawscope.Stroke(1.7f*u))
+                    drawCircle(Color.White,2*u,Offset(7*u,7*u))
+                    val points=listOf(2f to 19f,9f to 12f,13f to 16f,17f to 11f,23f to 17f)
+                    drawPoints(points.map { Offset(it.first*u,it.second*u) },
+                        androidx.compose.ui.graphics.PointMode.Polygon,Color.White,1.7f*u)
+                }
             }
             // Material icon button supplies accessibility role and disabled state.
-            IconButton(onClick = { shoot() }, enabled = canShoot, modifier = Modifier.size(76.dp)
+            IconButton(onClick = { shoot() }, enabled = canShoot, modifier = Modifier.semantics { contentDescription="拍照" }.size(76.dp)
                 .border(2.dp, if (canShoot) Color.White else Muted.copy(alpha = .5f), CircleShape)) {
                 if (busy) CircularProgressIndicator(Modifier.size(34.dp), color = Mint, strokeWidth = 3.dp)
                 else Box(Modifier.size(60.dp).background(if (canShoot) Color.White else Muted.copy(alpha = .3f), CircleShape),
@@ -557,7 +572,7 @@ private fun Presets(repo: SettingsRepository, current: CameraSettings, use:(Came
 private fun TrackLocation(change:(Location?)->Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
-    androidx.lifecycle.compose.LifecycleResumeEffect(owner) {
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit, lifecycleOwner = owner) {
         val manager = context.getSystemService(LocationManager::class.java)
         val listener = object : android.location.LocationListener {
             override fun onLocationChanged(location: Location) = change(location)
