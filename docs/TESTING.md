@@ -4,6 +4,7 @@
 - [ ] Gradle Sync / testDebugUnitTest / assembleDebug / lintDebug 成功
 - [ ] merged manifest 不包含 INTERNET、定位、录音、全盘读写权限
 - [ ] 自有本地 JKS 签名的 Release APK 安装与覆盖升级
+- [x] 完整 Kotlin 源码使用 Kotlin 2.0.21、Compose compiler 2.0.21、Android 35 SDK 和 CameraX/Compose 类库独立编译通过（不等同于 Gradle APK 打包通过）
 - [x] 文件命名模块 5 项 JUnit 测试独立通过（校验普通编号、清理碰撞、UTF-8 长度、时间模板、序号解析、无效编号）
 
 ## 小米手机真机测试（尚未执行）
@@ -18,3 +19,5 @@
 9. 飞行模式拍摄，系统相册打开并 USB 导出，确认水印长期保留。
 10. 卸载后确认公共相册照片仍存在，重新安装同编号拍摄，检查旧照片未被覆盖。
 11. 使用自己的固定 JKS 签名升级，确认编号、设置、历史照片和序号保留。
+
+首次 GitHub Actions 在 checkout 阶段因远端提交引用不可获取而失败，尚未执行编译；调整 checkout 使用事件分支 ref 后等待重新验证。
