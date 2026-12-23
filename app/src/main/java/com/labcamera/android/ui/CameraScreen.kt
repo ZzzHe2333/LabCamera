@@ -197,7 +197,7 @@ fun CameraScreen(
         repository.saveId(id)
         val location = fix?.takeIf { allowed && settings.geo &&
             android.os.SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos in 0L..120000000000L }
-        if (settings.geo && location == null) android.widget.Toast.makeText(context,"暂无定位，本张不带坐标",0).show()
+        if (settings.geo && location == null) android.widget.Toast.makeText(context,"暂无定位，本张不带坐标",android.widget.Toast.LENGTH_SHORT).show()
         capture.capture(controller, id, settings, location)
         return true
     }
