@@ -1,6 +1,14 @@
 package com.labcamera.android.ui
 
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.filled.*
+import com.labcamera.android.camera.ratios
+import android.location.LocationManager
+import android.location.Location
+
 import android.net.Uri
 import android.provider.Settings as AndroidSettings
 import androidx.camera.core.CameraSelector
@@ -56,9 +64,9 @@ import kotlinx.coroutines.delay
 import java.time.Instant
 import java.util.Locale
 
-private val Background = Color(0xFF101216)
+private val Background = Color(0xFF050506)
 private val Panel = Color(0xFF1C2128)
-private val Mint = Color(0xFFB9E0D0)
+private val Mint = Color(0xFFFFD352)
 private val Muted = Color(0xFFA9B6BF)
 
 @Composable
@@ -86,15 +94,38 @@ fun CameraScreen(
     var id by rememberSaveable { mutableStateOf(repository.currentId()) }
     var settings by remember { mutableStateOf(repository.settings()) }
     var editing by rememberSaveable { mutableStateOf(false) }
-    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var page by rememberSaveable { mutableStateOf("") }
+    var expanded by remember { mutableStateOf(false) }
     var showHistory by rememberSaveable { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var cameraError by remember { mutableStateOf<String?>(null) }
-    var flash by rememberSaveable { mutableIntStateOf(ImageCapture.FLASH_MODE_OFF) }
-    var front by rememberSaveable { mutableStateOf(false) }
+    val front = settings.selfie
+    val flash = settings.flash
+    var fix by remember { mutableStateOf<Location?>(null) }
+    fun update(value: CameraSettings) {
+        settings = value
+        repository.saveSettings(value)
+        error = null
+    }
+    val permission = android.Manifest.permission.ACCESS_COARSE_LOCATION
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (!it) {
+            update(settings.copy(geo=false))
+            error = "未授权位置，照片不带坐标"
+        }
+    }
+    val allowed = ContextCompat.checkSelfPermission(context, permission) == 0
+    LaunchedEffect(settings.geo) {
+        if (settings.geo && !allowed) request.launch(permission)
+    }
+    if (settings.geo && allowed) TrackLocation { fix = it }
     val state by capture.state.collectAsStateWithLifecycle()
-    var lastSaved by remember { mutableStateOf<CaptureState.Saved?>(null) }
-    LaunchedEffect(state) { if (state is CaptureState.Saved) lastSaved = state as CaptureState.Saved }
+    LaunchedEffect(state) {
+        (state as? CaptureState.Saved)?.photo?.let {
+            context.getSharedPreferences("upload",0).edit().putString("uri",it.uri.toString())
+                .putString("name",it.displayName).apply()
+        }
+    }
 
     // The controller owns CameraX use cases and handles preview tap focus, pinch
     // zoom, viewport cropping, lifecycle release, and sensor rotation.
@@ -108,12 +139,12 @@ fun CameraScreen(
         } else null
     }
     var initialized by remember(controller) { mutableStateOf(false) }
-    DisposableEffect(controller, preview, lifecycleOwner) {
+    DisposableEffect(controller, preview, lifecycleOwner, settings.fast, front) {
         if (controller != null && preview != null) {
             var disposed = false
             try {
                 controller.setEnabledUseCases(CameraController.IMAGE_CAPTURE)
-                controller.imageCaptureMode = ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+                controller.imageCaptureMode = if (settings.fast) ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY else ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
                 controller.imageCaptureFlashMode = flash
                 controller.cameraSelector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
                 preview.controller = controller
@@ -130,6 +161,7 @@ fun CameraScreen(
             }
             onDispose {
                 disposed = true
+                initialized = false
                 preview.controller = null
                 controller.unbind()
             }
@@ -137,18 +169,29 @@ fun CameraScreen(
             onDispose { }
         }
     }
+    LaunchedEffect(initialized, flash, front) {
+        if (initialized && controller != null) {
+            if (flash != ImageCapture.FLASH_MODE_OFF && controller.cameraInfo?.hasFlashUnit() != true) {
+                update(settings.copy(flash=ImageCapture.FLASH_MODE_OFF))
+                error = "当前镜头不支持闪光灯"
+            } else controller.imageCaptureFlashMode = flash
+        }
+    }
     val stream = preview?.previewStreamState?.observeAsState(PreviewView.StreamState.IDLE)?.value
     val zoom = controller?.zoomState?.observeAsState()?.value
     val busy = state is CaptureState.Saving
     val ready = initialized && stream == PreviewView.StreamState.STREAMING && cameraError == null
     val validId = FileNameGenerator.validId(id)
-    val isDialog = editing || showSettings || showHistory
+    val isDialog = editing || page.isNotEmpty() || showHistory || expanded
     val canShoot = ready && validId && !busy && !isDialog
     fun shoot(): Boolean {
         if (!canShoot || controller == null) return false
         error = null
         repository.saveId(id)
-        capture.capture(controller, id, settings)
+        val location = fix?.takeIf { allowed && settings.geo &&
+            android.os.SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos in 0L..120000000000L }
+        if (settings.geo && location == null) android.widget.Toast.makeText(context,"暂无定位，本张不带坐标",0).show()
+        capture.capture(controller, id, settings, location)
         return true
     }
     SideEffect { registerShutter(if (canShoot) ({ shoot() }) else null) }
@@ -159,32 +202,15 @@ fun CameraScreen(
         val desired = if (front) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
         try {
             if (!controller.hasCamera(desired)) { error = "此设备没有可用的另一侧摄像头"; return }
-            controller.imageCaptureFlashMode = ImageCapture.FLASH_MODE_OFF
-            controller.cameraSelector = desired
-            front = !front
-            flash = ImageCapture.FLASH_MODE_OFF
-            error = null
-        } catch (e: Exception) { error = "切换摄像头失败：${e.message}" }
+            update(settings.copy(selfie=!front, flash=ImageCapture.FLASH_MODE_OFF))
+        } catch (e: Exception) { error = "切换失败" }
     }
-    fun flashNext() {
-        if (controller == null || busy || !initialized) return
-        if (controller.cameraInfo?.hasFlashUnit() != true) { error = "当前摄像头不支持闪光灯"; return }
-        flash = when (flash) {
-            ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_AUTO
-            ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
-            else -> ImageCapture.FLASH_MODE_OFF
-        }
-        controller.imageCaptureFlashMode = flash
-        error = null
-    }
-    fun openLast() {
-        val photo = lastSaved?.photo ?: return
+    fun album() {
         runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(photo.uri, "image/jpeg")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            })
-        }.onFailure { error = "未找到可打开照片的应用，请使用系统相册" }
+            context.startActivity(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_GALLERY))
+        }.recoverCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI))
+        }.onFailure { error = "未找到系统相册" }
     }
 
     val status = error ?: cameraError ?: when (val s = state) {
@@ -194,32 +220,59 @@ fun CameraScreen(
         CaptureState.Idle -> if (!validId) "请先输入实验编号" else if (!ready) "等待相机就绪…" else "轻点对焦 · 双指缩放 · 音量键拍摄"
     }
 
+    @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
     @Composable
     fun Header() {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("LAB CAMERA", fontWeight = FontWeight.Bold, fontSize = 13.sp, letterSpacing = 2.sp, color = Mint)
-                Text("实验记录", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        Box(Modifier.fillMaxWidth(), contentAlignment=Alignment.Center) {
+            Text(id.ifEmpty { "输入编号" },Modifier.align(Alignment.CenterStart).fillMaxWidth(.38f)
+                .clickable { editing=true }.padding(vertical=12.dp),maxLines=1,overflow=TextOverflow.Ellipsis)
+            IconButton(onClick={expanded=!expanded},enabled=!busy) {
+                Icon(if(expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,"功能区",
+                    Modifier.background(Panel,CircleShape).padding(4.dp))
             }
-            IconButton(onClick = { showSettings = true }) {
-                Icon(Icons.Default.Settings, contentDescription = "水印与保存设置", tint = Mint)
-            }
+            Text(ratios[settings.ratio] + if(settings.geo) " · 定位" else "",
+                Modifier.align(Alignment.CenterEnd).clickable(enabled=!busy){page="比例"}.padding(8.dp),color=Mint)
         }
-        Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp))
-            .clickable { editing = true }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("实验编号", color = Muted, style = MaterialTheme.typography.labelMedium)
-                Text(id.ifBlank { "点此输入编号" }, color = if (id.isBlank()) Muted else Color.White,
-                    fontWeight = FontWeight.SemiBold, fontSize = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+    if (expanded) androidx.activity.compose.BackHandler { expanded=false }
+    @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+    @Composable
+    fun Tray() {
+        val names = listOf("闪光灯","比例","位置","快拍","网格","装扮","预设","上传","设置")
+        val values = listOf(listOf("自动","开","关")[flash],ratios[settings.ratio],
+            if(settings.geo) "开" else "关",if(settings.fast) "开" else "关",if(settings.grid) "开" else "关")
+        Column(Modifier.fillMaxWidth().background(Panel.copy(alpha=.97f),RoundedCornerShape(22.dp))
+            .verticalScroll(rememberScrollState()).padding(10.dp)) {
+            names.chunked(3).forEach { group ->
+                Row {
+                    group.forEach { name ->
+                        val i = names.indexOf(name)
+                        fun detail() { expanded=false; page=name }
+                        Box(Modifier.weight(1f).padding(3.dp).background(Color.White.copy(.07f),RoundedCornerShape(16.dp))
+                            .combinedClickable(onLongClick={detail()},onClick={
+                                when(i) {
+                                    0 -> update(settings.copy(flash=(flash+1)%3))
+                                    1 -> update(settings.copy(ratio=(settings.ratio+1)%3))
+                                    2 -> update(settings.copy(geo=!settings.geo))
+                                    3 -> update(settings.copy(fast=!settings.fast))
+                                    4 -> update(settings.copy(grid=!settings.grid))
+                                    else -> detail()
+                                }
+                            }).height(60.dp),contentAlignment=Alignment.Center) {
+                            Text(name + (values.getOrNull(i)?.let { "  $it" } ?: ""),
+                                color=if(i<5 && values[i]!="关") Mint else Color.White,fontSize=14.sp)
+                        }
+                    }
+                }
             }
-            TextButton(onClick = { showHistory = true }) { Text("历史") }
         }
     }
 
     @Composable
     fun Viewfinder(modifier: Modifier) {
         BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
-            val aspect = if (LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) 4f / 3f else 3f / 4f
+            val r = listOf(4f/3,16f/9,1f)[settings.ratio]
+            val aspect = if (LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) r else 1f/r
             val width = minOf(maxWidth, maxHeight * aspect)
             val height = width / aspect
             Box(Modifier.size(width, height).background(Color.Black, RoundedCornerShape(4.dp))) {
@@ -264,26 +317,28 @@ fun CameraScreen(
     @Composable
     fun Controls() {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            TextButton(enabled = initialized && !busy, onClick = { flashNext() }) {
-                Text("闪光灯 " + when (flash) { ImageCapture.FLASH_MODE_AUTO -> "自动"; ImageCapture.FLASH_MODE_ON -> "开"; else -> "关" })
-            }
+            Spacer(Modifier.width(78.dp))
             TextButton(enabled = ready, onClick = {
                 zoom?.let { controller?.setZoomRatio(1f.coerceIn(it.minZoomRatio, it.maxZoomRatio)) }
             }) { Text(String.format(Locale.ROOT, "%.1f×", zoom?.zoomRatio ?: 1f)) }
             TextButton(enabled = initialized && !busy, onClick = { switchCamera() }) { Text(if (front) "前置 ↻" else "后置 ↻") }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { openLast() }, enabled = lastSaved != null) { Text("上张照片") }
+            IconButton(onClick=::album,modifier=Modifier.size(56.dp).background(Panel,CircleShape)) {
+                Icon(Icons.Default.List,"打开相册")
+            }
             // Material icon button supplies accessibility role and disabled state.
             IconButton(onClick = { shoot() }, enabled = canShoot, modifier = Modifier.size(76.dp)
-                .border(2.dp, if (canShoot) Mint else Muted.copy(alpha = .5f), CircleShape)) {
+                .border(2.dp, if (canShoot) Color.White else Muted.copy(alpha = .5f), CircleShape)) {
                 if (busy) CircularProgressIndicator(Modifier.size(34.dp), color = Mint, strokeWidth = 3.dp)
-                else Box(Modifier.size(60.dp).background(if (canShoot) Mint else Muted.copy(alpha = .3f), CircleShape),
+                else Box(Modifier.size(60.dp).background(if (canShoot) Color.White else Muted.copy(alpha = .3f), CircleShape),
                     contentAlignment = Alignment.Center) {
-                    Text("拍摄", color = Background, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.size(1.dp))
                 }
             }
-            TextButton(onClick = { editing = true }) { Text("改编号") }
+            IconButton(onClick={editing=true},modifier=Modifier.size(56.dp).background(Panel,CircleShape)) {
+                Icon(Icons.Default.Edit,"改编号")
+            }
         }
         Text(status, Modifier.fillMaxWidth().padding(top = 4.dp), style = MaterialTheme.typography.bodySmall,
             color = if (error != null || cameraError != null || state is CaptureState.Failed) MaterialTheme.colorScheme.error else Muted,
@@ -309,7 +364,7 @@ fun CameraScreen(
             }.single().measure(Constraints.fixedWidth(sideWidth).copy(maxHeight = (h - header.height - gap).coerceAtLeast(0)))
             val previewWidth = if (landscape) (w - sideWidth - gap).coerceAtLeast(0) else w
             val previewHeight = if (landscape) h else (h - header.height - controls.height - 2 * gap).coerceAtLeast(0)
-            val finder = subcompose("viewfinder") { Viewfinder(Modifier.fillMaxSize()) }
+            val finder = subcompose("viewfinder") { Box { Viewfinder(Modifier.fillMaxSize()); if(expanded) Tray() } }
                 .single().measure(Constraints.fixed(previewWidth, previewHeight))
             layout(w, h) {
                 if (landscape) {
@@ -325,7 +380,7 @@ fun CameraScreen(
         }
     }
 
-    if (editing) IdDialog(id, onDismiss = { editing = false }, onApply = {
+    if (editing) IdDialog(id, { showHistory=true }, onDismiss = { editing = false }, onApply = {
         id = it
         repository.saveId(it)
         editing = false
@@ -338,6 +393,7 @@ fun CameraScreen(
                 if (recent.isEmpty()) Text("暂无历史编号")
                 for (item in recent) {
                     Text(item, Modifier.fillMaxWidth().clickable {
+                        editing=false
                         id = item
                         repository.saveId(item)
                         showHistory = false
@@ -346,15 +402,19 @@ fun CameraScreen(
                 }
             }
         }, confirmButton = { TextButton(onClick = { showHistory = false }) { Text("关闭") } })
-    if (showSettings) SettingsDialog(settings, onDismiss = { showSettings = false }, onApply = {
-        settings = it
-        repository.saveSettings(it)
-        showSettings = false
-    })
+    when(page) {
+        "" -> Unit
+        "上传" -> Upload { page="" }
+        "预设" -> Presets(repository,settings,{update(it);page=""}) {page=""}
+        else -> SettingsDialog(page,{page=it},settings,{page=""}) {
+            update(it)
+            page=""
+        }
+    }
 }
 
 @Composable
-private fun IdDialog(current: String, onDismiss: () -> Unit, onApply: (String) -> Unit) {
+private fun IdDialog(current: String, history: () -> Unit, onDismiss: () -> Unit, onApply: (String) -> Unit) {
     var draft by rememberSaveable { mutableStateOf(current) }
     val valid = FileNameGenerator.validId(draft)
     AlertDialog(onDismissRequest = onDismiss, title = { Text("输入实验编号") }, text = {
@@ -365,6 +425,10 @@ private fun IdDialog(current: String, onDismiss: () -> Unit, onApply: (String) -
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { if (valid) onApply(draft.trim()) }))
             Spacer(Modifier.height(8.dp))
+            Row {
+                TextButton(onClick={draft=""}) { Text("清空") }
+                TextButton(onClick=history) { Text("历史") }
+            }
             Text(if (valid) FileNameGenerator.safeId(draft) + "_001.jpg" else "编号不能为空，最多120个字符",
                 color = Muted, style = MaterialTheme.typography.bodySmall)
         }
@@ -373,11 +437,41 @@ private fun IdDialog(current: String, onDismiss: () -> Unit, onApply: (String) -
 }
 
 @Composable
-private fun SettingsDialog(current: CameraSettings, onDismiss: () -> Unit, onApply: (CameraSettings) -> Unit) {
+private fun SettingsDialog(page: String, navigate: (String)->Unit, current: CameraSettings, onDismiss: () -> Unit, onApply: (CameraSettings) -> Unit) {
     var draft by remember { mutableStateOf(current) }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("拍摄设置") }, text = {
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(page) }, text = {
         Column(Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            val all = page=="设置"
+            if (all) Row {
+                TextButton(onClick={navigate("上传")}) {Text("上传配置")}
+                TextButton(onClick={navigate("预设")}) {Text("管理预设")}
+            }
+            if (all || page=="闪光灯") {
+                Text("闪光灯")
+                Row { listOf("自动","打开","关闭").forEachIndexed { i,v ->
+                    FilterChip(draft.flash==i,{draft=draft.copy(flash=i)},{Text(v)})
+                } }
+            }
+            if (all || page=="比例") {
+                Text("照片比例")
+                Row { ratios.forEachIndexed { i,v ->
+                    FilterChip(draft.ratio==i,{draft=draft.copy(ratio=i)},{Text(v)})
+                } }
+            }
+            if (all || page=="位置") SettingSwitch("写入大致位置",draft.geo){ draft=draft.copy(geo=it) }
+            if (all || page=="快拍") SettingSwitch("快速拍照",draft.fast){ draft=draft.copy(fast=it) }
+            if (all || page=="网格") SettingSwitch("九宫格",draft.grid){ draft=draft.copy(grid=it) }
+            if (all || page=="装扮") {
+            SettingSwitch("照片框",draft.frame){draft=draft.copy(frame=it)}
+            if (draft.frame) {
+                Palette("边框颜色",draft.edge){draft=draft.copy(edge=it)}
+                Text("粗细 · ${draft.thickness}")
+                Slider(draft.thickness.toFloat(),{ draft=draft.copy(thickness=it.toInt()) },valueRange=1f..20f,steps=18)
+            }
+            SettingSwitch("编号水印",draft.mark){draft=draft.copy(mark=it)}
+            Palette("文字颜色",draft.ink){draft=draft.copy(ink=it)}
+            Palette("背景颜色",draft.paper){draft=draft.copy(paper=it)}
             Text("水印位置", fontWeight = FontWeight.SemiBold)
             for (row in Corner.entries.chunked(2)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -387,12 +481,13 @@ private fun SettingsDialog(current: CameraSettings, onDismiss: () -> Unit, onApp
             }
             Text("字体大小 · ${String.format(Locale.ROOT, "%.1f", draft.fontPercent)}%")
             Slider(draft.fontPercent, { draft = draft.copy(fontPercent = it) }, valueRange = 2f..8f)
-            SettingSwitch("黑色背景", draft.background) { draft = draft.copy(background = it) }
+            SettingSwitch("显示背景", draft.background) { draft = draft.copy(background = it) }
             Text("背景不透明度 · ${draft.opacity}%")
             Slider(draft.opacity.toFloat(), { draft = draft.copy(opacity = it.toInt()) }, valueRange = 0f..100f,
                 enabled = draft.background)
             SettingSwitch("附加拍摄时间", draft.date) { draft = draft.copy(date = it) }
-            SettingSwitch("九宫格", draft.grid) { draft = draft.copy(grid = it) }
+            }
+            if (all) {
             HorizontalDivider()
             Text("文件命名", fontWeight = FontWeight.SemiBold)
             for (pattern in NamePattern.entries) {
@@ -404,7 +499,7 @@ private fun SettingsDialog(current: CameraSettings, onDismiss: () -> Unit, onApp
             }
             Text("JPEG 质量 · ${draft.quality}%")
             Slider(draft.quality.toFloat(), { draft = draft.copy(quality = it.toInt()) }, valueRange = 80f..100f)
-            Text("照片存入公共相册；应用完全离线。", color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
         }
     }, confirmButton = { Button(onClick = { onApply(draft) }) { Text("保存") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } })
@@ -415,5 +510,69 @@ private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun Palette(label:String, selected:Int, choose:(Int)->Unit) {
+    Text(label)
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+        listOf(0xffffffff,0xff000000,0xff9756ff,0xffff5050,0xffffd352,0xff50dc98,0xff429aff).forEach {
+            Box(Modifier.size(32.dp).border(if(it.toInt()==selected) 3.dp else 1.dp,
+                if(it.toInt()==selected) Mint else Muted,CircleShape).padding(5.dp)
+                .background(Color(it.toInt()),CircleShape).clickable { choose(it.toInt()) })
+        }
+    }
+}
+
+@Composable
+private fun Presets(repo: SettingsRepository, current: CameraSettings, use:(CameraSettings)->Unit, close:()->Unit) {
+    var names by remember { mutableStateOf(repo.names()) }
+    var default by remember { mutableStateOf(repo.defaultName()) }
+    var input by remember { mutableStateOf("") }
+    AlertDialog(onDismissRequest=close,title={Text("拍摄预设")},text={
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            OutlinedTextField(input,{input=it.take(32)},singleLine=true,label={Text("预设名称")})
+            TextButton(enabled=input.isNotBlank(),onClick={
+                repo.saveSettings(current,input.trim())
+                names=repo.names()
+                input=""
+            }) { Text(if(input.trim() in names) "覆盖同名预设" else "保存当前参数") }
+            TextButton(onClick={repo.startup("");default=""}) {
+                Text(if(default=="") "✓ 启动时恢复上次参数" else "恢复上次参数")
+            }
+            names.forEach { name ->
+                Text(name)
+                Row {
+                    TextButton(onClick={use(repo.settings(name))}) { Text("使用") }
+                    TextButton(onClick={repo.startup(name);default=name}) { Text(if(default==name) "✓ 默认" else "设默认") }
+                    TextButton(onClick={repo.remove(name);names=repo.names();default=repo.defaultName()}) { Text("删除") }
+                }
+            }
+        }
+    },confirmButton={TextButton(onClick=close){Text("完成")}})
+}
+
+@Composable
+private fun TrackLocation(change:(Location?)->Unit) {
+    val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
+    androidx.lifecycle.compose.LifecycleResumeEffect(owner) {
+        val manager = context.getSystemService(LocationManager::class.java)
+        val listener = object : android.location.LocationListener {
+            override fun onLocationChanged(location: Location) = change(location)
+            override fun onProviderEnabled(provider:String) {}
+            override fun onProviderDisabled(provider:String) = change(null)
+            @Deprecated("Legacy")
+            override fun onStatusChanged(provider:String,status:Int,extras:android.os.Bundle?) {}
+        }
+        if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_COARSE_LOCATION)
+            == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            runCatching { manager?.requestLocationUpdates(LocationManager.NETWORK_PROVIDER,10000L,5f,listener) }
+        }
+        onPauseOrDispose {
+            manager?.removeUpdates(listener)
+            change(null)
+        }
     }
 }

@@ -31,6 +31,8 @@ class MainActivity : ComponentActivity() {
         granted = hasCameraPermission()
         permissionRequested = savedInstanceState?.getBoolean("permissionRequested") ?: false
         val repository = SettingsRepository(this)
+        if (savedInstanceState == null && repository.defaultName().isNotEmpty())
+            repository.saveSettings(repository.settings(repository.defaultName()))
         setContent {
             LabTheme {
                 CameraScreen(

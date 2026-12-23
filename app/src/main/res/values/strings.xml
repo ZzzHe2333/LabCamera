@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">LabCamera</string>
+    <string name="app_name">ZzzCamera</string>
     <style name="Theme.LabCamera" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowBackground">#101216</item>

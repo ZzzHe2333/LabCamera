@@ -33,7 +33,7 @@ class CaptureCoordinator(context: Context) {
     private val mutableState = MutableStateFlow<CaptureState>(CaptureState.Idle)
     val state = mutableState.asStateFlow()
 
-    fun capture(controller: LifecycleCameraController, rawId: String, settings: CameraSettings) {
+    fun capture(controller: LifecycleCameraController, rawId: String, settings: CameraSettings, location: android.location.Location?) {
         val id = rawId.trim()
         if (!FileNameGenerator.validId(id) || !busy.compareAndSet(false, true)) return
         mutableState.value = CaptureState.Saving
@@ -48,7 +48,7 @@ class CaptureCoordinator(context: Context) {
                         try {
                             val dest = File.createTempFile("lab_marked_", ".jpg", app.cacheDir)
                             processed = dest
-                            val result = PhotoProcessor.process(raw, dest, id, settings, time)
+                            val result = PhotoProcessor.process(raw, dest, id, settings, time, if (settings.geo) location else null)
                             val photo = PhotoStorage(app).save(dest, id, settings, time,
                                 result.width, result.height, result.downsampled)
                             finish(CaptureState.Saved(photo))

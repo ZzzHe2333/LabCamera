@@ -20,7 +20,7 @@ import java.util.Locale
 data class ProcessedPhoto(val width: Int, val height: Int, val downsampled: Boolean)
 
 object PhotoProcessor {
-    fun process(input: File, output: File, id: String, settings: CameraSettings, time: Instant): ProcessedPhoto {
+    fun process(input: File, output: File, id: String, settings: CameraSettings, time: Instant, location: android.location.Location?): ProcessedPhoto {
         val exif = ExifInterface(input.absolutePath)
         val orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -38,22 +38,23 @@ object PhotoProcessor {
         var upright: Bitmap? = null
         try {
             val matrix = orientationMatrix(orientation)
-            val image = if (matrix.isIdentity) decoded else {
-                val mapped = RectF(0f, 0f, decoded.width.toFloat(), decoded.height.toFloat())
-                matrix.mapRect(mapped)
-                matrix.postTranslate(-mapped.left, -mapped.top)
-                Bitmap.createBitmap(kotlin.math.round(mapped.width()).toInt(), kotlin.math.round(mapped.height()).toInt(), Bitmap.Config.ARGB_8888).also {
+            val mapped = RectF(0f, 0f, decoded.width.toFloat(), decoded.height.toFloat())
+            matrix.mapRect(mapped)
+            val (w, h) = cropSize(mapped.width().toInt(), mapped.height().toInt(), settings.ratio)
+            matrix.postTranslate(-mapped.left - (mapped.width() - w) / 2,
+                -mapped.top - (mapped.height() - h) / 2)
+            val image = if (matrix.isIdentity && w == decoded.width && h == decoded.height) decoded
+                else Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
                     upright = it
                     Canvas(it).drawBitmap(decoded, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
                     decoded.recycle()
                 }
-            }
             WatermarkRenderer.draw(Canvas(image), image.width.toFloat(), image.height.toFloat(),
                 WatermarkRenderer.label(id, settings, time), settings)
             output.outputStream().use {
                 check(image.compress(Bitmap.CompressFormat.JPEG, settings.quality, it)) { "JPEG 编码失败" }
             }
-            writeExif(exif, output, id, time)
+            writeExif(exif, output, id, time, location)
             return ProcessedPhoto(image.width, image.height, sample > 1)
         } finally {
             upright?.recycle()
@@ -73,7 +74,7 @@ object PhotoProcessor {
         }
     }
 
-    private fun writeExif(source: ExifInterface, file: File, id: String, time: Instant) {
+    private fun writeExif(source: ExifInterface, file: File, id: String, time: Instant, location: android.location.Location?) {
         val target = ExifInterface(file.absolutePath)
         val tags = listOf(ExifInterface.TAG_MAKE, ExifInterface.TAG_MODEL,
             ExifInterface.TAG_DATETIME_ORIGINAL, ExifInterface.TAG_EXPOSURE_TIME,
@@ -91,8 +92,8 @@ object PhotoProcessor {
         target.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
         target.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, id)
         target.setAttribute(ExifInterface.TAG_USER_COMMENT, id)
-        target.setAttribute(ExifInterface.TAG_SOFTWARE, "LabCamera ${BuildConfig.VERSION_NAME}")
-        // Re-encoded JPEG contains no original GPS or embedded thumbnail.
+        target.setAttribute(ExifInterface.TAG_SOFTWARE, "ZzzCamera ${BuildConfig.VERSION_NAME}")
+        location?.let { target.setGpsInfo(it) }
         target.saveAttributes()
     }
 }
