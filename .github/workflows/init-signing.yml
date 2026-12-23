@@ -1,0 +1,39 @@
+name: Initialize release signing once
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  initialize:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Create and securely store release signing identity
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.LABCAMERA_BOOTSTRAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$GH_TOKEN"
+          existing="$(gh secret list --repo "$GITHUB_REPOSITORY" --json name --jq '.[].name')"
+          if grep -Eq '^LABCAMERA_KEYSTORE_(B64|PASSWORD)$' <<< "$existing"; then
+            echo "Existing signing secret found; refusing to replace."
+            exit 1
+          fi
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          KS_PASS="$(openssl rand -hex 32)"
+          export KS_PASS
+          echo "::add-mask::$KS_PASS"
+          keytool -genkeypair -keystore "$dir/labcamera.jks" -storetype JKS -alias labcamera -keyalg RSA -keysize 3072 -validity 18250 -dname "CN=LabCamera Release" -storepass:env KS_PASS -keypass:env KS_PASS
+          base64 -w0 "$dir/labcamera.jks" > "$dir/keystore.b64"
+          gh secret set LABCAMERA_KEYSTORE_B64 --repo "$GITHUB_REPOSITORY" < "$dir/keystore.b64"
+          printf '%s' "$KS_PASS" | gh secret set LABCAMERA_KEYSTORE_PASSWORD --repo "$GITHUB_REPOSITORY"
+          gh secret list --repo "$GITHUB_REPOSITORY" --json name --jq '.[].name'
+          echo "Signing identity initialized. Revoke the temporary token immediately."
