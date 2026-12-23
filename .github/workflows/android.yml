@@ -138,7 +138,7 @@ jobs:
           "$SIGNING_TOOLS/apksigner" sign --ks "$ks" --ks-key-alias labcamera --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD --out "dist/$apk" "$RUNNER_TEMP/aligned.apk"
           "$SIGNING_TOOLS/apksigner" verify --verbose --print-certs "dist/$apk"
           "$SIGNING_TOOLS/zipalign" -c 4 "dist/$apk"
-          (cd dist && sha256sum "$apk" > "$apk.sha256")
+          (cd dist && sha256sum "$apk" > "$apk.sha256" && cat "$apk.sha256")
           echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
       - name: Publish stable release
         env:
