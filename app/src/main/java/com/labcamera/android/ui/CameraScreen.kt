@@ -433,6 +433,7 @@ fun CameraScreen(
         }, confirmButton = { TextButton(onClick = { showHistory = false }) { Text("关闭") } })
     when(page) {
         "" -> Unit
+        "更新" -> UpdateDialog { page="设置" }
         "上传" -> Upload { page="" }
         "预设" -> Presets(repository,settings,{update(it);page=""}) {page=""}
         else -> SettingsDialog(page,{page=it},settings,{page=""}) {
@@ -472,6 +473,7 @@ private fun SettingsDialog(page: String, navigate: (String)->Unit, current: Came
         Column(Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(7.dp)) {
             val all = page=="设置"
+            if (all) TextButton(onClick={navigate("更新")}) { Text("更新  ·  v" + com.labcamera.android.BuildConfig.VERSION_NAME) }
             if (all) Row {
                 TextButton(onClick={navigate("上传")}) {Text("上传配置")}
                 TextButton(onClick={navigate("预设")}) {Text("管理预设")}
