@@ -58,17 +58,21 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val volume = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val volume = keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
         if (volume && shutter != null && granted) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && shutter?.invoke() == true) {
-                handledVolumeKeys.add(event.keyCode)
+            if (keyCode in handledVolumeKeys) return true
+            if (event.repeatCount == 0 && shutter?.invoke() == true) {
+                handledVolumeKeys.add(keyCode)
                 return true
             }
-            if (event.action == KeyEvent.ACTION_DOWN && event.keyCode in handledVolumeKeys) return true
         }
-        if (volume && event.action == KeyEvent.ACTION_UP && handledVolumeKeys.remove(event.keyCode)) return true
-        return super.dispatchKeyEvent(event)
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (handledVolumeKeys.remove(keyCode)) return true
+        return super.onKeyUp(keyCode, event)
     }
 
     private fun hasCameraPermission() = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
