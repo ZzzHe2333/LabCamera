@@ -25,7 +25,7 @@ data class CameraSettings(
     val pattern: NamePattern = NamePattern.SEQUENCE,
     val quality: Int = 98,
     val grid: Boolean = false,
-    val fast: Boolean = true,
+    val fast: Boolean = false,
     val geo: Boolean = false,
     val flash: Int = 2,
     val ratio: Int = 0,
@@ -35,7 +35,9 @@ data class CameraSettings(
     val frame: Boolean = false,
     val edge: Int = 0xff9756ff.toInt(),
     val thickness: Int = 1,
-    val selfie: Boolean = false
+    val selfie: Boolean = false,
+    val extension: Int = 0,
+    val lowLight: Boolean = true
 )
 
 class SettingsRepository(context: Context) {
@@ -97,6 +99,8 @@ class SettingsRepository(context: Context) {
             edge = json.optInt("edge", fallback.edge),
             thickness = json.optInt("thickness", fallback.thickness),
             selfie = json.optBoolean("selfie", fallback.selfie),
+            extension = json.optInt("extension", fallback.extension).coerceIn(0, 2),
+            lowLight = json.optBoolean("lowLight", fallback.lowLight),
         )
     }
     fun saveSettings(s: CameraSettings, name: String = "") {
@@ -120,6 +124,8 @@ class SettingsRepository(context: Context) {
             .put("edge", s.edge)
             .put("thickness", s.thickness)
             .put("selfie", s.selfie)
+            .put("extension", s.extension)
+            .put("lowLight", s.lowLight)
         prefs.edit().putString(if (name.isEmpty()) "current" else "preset.$name", json.toString()).apply()
     }
 

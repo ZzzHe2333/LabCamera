@@ -64,6 +64,10 @@ import com.labcamera.android.data.SettingsRepository
 import com.labcamera.android.storage.FileNameGenerator
 import com.labcamera.android.watermark.WatermarkRenderer
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import com.labcamera.android.camera.bindQualityCamera
+import com.labcamera.android.camera.CameraAdjustments
 import java.time.Instant
 import java.util.Locale
 
@@ -152,28 +156,31 @@ fun CameraScreen(
         } else null
     }
     var initialized by remember(controller) { mutableStateOf(false) }
-    DisposableEffect(controller, preview, lifecycleOwner, settings.fast, front) {
+    var activeExtension by remember(controller) { mutableStateOf(false) }
+    var bindingNote by remember(controller) { mutableStateOf<String?>(null) }
+    val bindingScope = rememberCoroutineScope()
+    DisposableEffect(controller, preview, lifecycleOwner, settings.fast, front, settings.extension) {
         if (controller != null && preview != null) {
-            var disposed = false
-            try {
-                controller.setEnabledUseCases(CameraController.IMAGE_CAPTURE)
-                controller.imageCaptureMode = if (settings.fast) ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY else ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
-                controller.imageCaptureFlashMode = flash
-                controller.cameraSelector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-                preview.controller = controller
-                controller.bindToLifecycle(lifecycleOwner)
-                controller.initializationFuture.addListener({
-                    if (!disposed) {
-                        runCatching { controller.initializationFuture.get() }
-                            .onSuccess { initialized = true; cameraError = null }
-                            .onFailure { cameraError = "相机初始化失败：${it.cause?.message ?: it.message}" }
-                    }
-                }, ContextCompat.getMainExecutor(context))
-            } catch (e: Exception) {
-                cameraError = "相机无法启动：${e.message}"
+            initialized = false
+            activeExtension = false
+            bindingNote = null
+            cameraError = null
+            // Wait for CameraX and the optional OEM extension before attaching the preview.
+            val job = bindingScope.launch {
+                try {
+                    val result = bindQualityCamera(context, controller, preview, lifecycleOwner,
+                        front, settings.fast, flash, settings.extension)
+                    activeExtension = result.extensionActive
+                    bindingNote = result.message
+                    initialized = true
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (e: Exception) {
+                    cameraError = "相机无法启动：${e.cause?.message ?: e.message}"
+                }
             }
             onDispose {
-                disposed = true
+                job.cancel()
                 initialized = false
                 preview.controller = null
                 controller.unbind()
@@ -194,9 +201,20 @@ fun CameraScreen(
     val zoom = controller?.zoomState?.observeAsState()?.value
     val busy = state is CaptureState.Saving
     val ready = initialized && stream == PreviewView.StreamState.STREAMING && cameraError == null
+    val tuning = remember(controller, preview, ready, activeExtension, flash, settings.ratio, front, settings.fast, settings.extension) {
+        if (ready && controller != null && preview != null)
+            runCatching { CameraAdjustments(controller, preview, ContextCompat.getMainExecutor(context),
+                activeExtension, flash == ImageCapture.FLASH_MODE_OFF) }.getOrNull()
+        else null
+    }
+    DisposableEffect(tuning) {
+        if (settings.lowLight && tuning?.boostSupported == true) tuning.setBoost(true)
+        onDispose { tuning?.close() }
+    }
+    LaunchedEffect(tuning, tuning?.pending, tuning?.focusLocked) { tuning?.restoreGesturesIfNeeded() }
     val validId = FileNameGenerator.validId(id)
     val isDialog = editing || page.isNotEmpty() || showHistory || expanded
-    val canShoot = ready && validId && !busy && !isDialog
+    val canShoot = ready && validId && !busy && !isDialog && tuning?.pending != true
     fun shoot(): Boolean {
         if (!canShoot || controller == null) return false
         error = null
@@ -231,9 +249,9 @@ fun CameraScreen(
 
     val status = error ?: cameraError ?: when (val s = state) {
         is CaptureState.Saving -> "正在处理并保存照片…"
-        is CaptureState.Saved -> "已保存 · ${s.photo.displayName}" + if (s.photo.downsampled) "（内存保护，已降低分辨率）" else ""
+        is CaptureState.Saved -> "已保存 · ${s.photo.displayName} · ${s.photo.width}×${s.photo.height}" + if (s.photo.downsampled) "（内存保护，已降低分辨率）" else ""
         is CaptureState.Failed -> "保存失败：${s.reason}"
-        CaptureState.Idle -> if (!validId) "请先输入实验编号" else if (!ready) "等待相机就绪…" else "轻点对焦 · 双指缩放 · 音量键拍摄"
+        CaptureState.Idle -> if (!validId) "请先输入实验编号" else if (!ready) "等待相机就绪…" else bindingNote ?: if (tuning?.focusLocked == true) "对焦已锁定 · 音量键拍摄" else "轻点对焦 · 双指缩放 · 音量键拍摄"
     }
 
     @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -259,7 +277,7 @@ fun CameraScreen(
     @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
     @Composable
     fun Tray() {
-        val names = listOf("闪光灯","比例","位置","快拍","网格","装扮","预设","上传","设置")
+        val names = listOf("闪光灯","比例","位置","快拍","网格","装扮","预设","上传","设置","专业")
         val values = listOf(listOf("自动","开","关")[flash],ratios[settings.ratio],
             if(settings.geo) "开" else "关",if(settings.fast) "开" else "关",if(settings.grid) "开" else "关")
         Column(Modifier.fillMaxWidth().background(Panel.copy(alpha=.97f),RoundedCornerShape(22.dp))
@@ -339,7 +357,7 @@ fun CameraScreen(
     fun Controls() {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Spacer(Modifier.width(78.dp))
-            TextButton(enabled = ready, onClick = {
+            TextButton(enabled = ready && tuning?.focusLocked != true && tuning?.pending != true, onClick = {
                 zoom?.let { controller?.setZoomRatio(1f.coerceIn(it.minZoomRatio, it.maxZoomRatio)) }
             }) { Text(String.format(Locale.ROOT, "%.1f×", zoom?.zoomRatio ?: 1f)) }
             TextButton(enabled = initialized && !busy, onClick = { switchCamera() }) { Text(if (front) "前置 ↻" else "后置 ↻") }
@@ -435,6 +453,8 @@ fun CameraScreen(
         "" -> Unit
         "更新" -> UpdateDialog { page="设置" }
         "上传" -> Upload { page="" }
+        "专业" -> ProfessionalDialog(settings, tuning, ready, activeExtension, bindingNote,
+            onChange = ::update, close = { page="" })
         "预设" -> Presets(repository,settings,{update(it);page=""}) {page=""}
         else -> SettingsDialog(page,{page=it},settings,{page=""}) {
             update(it)
@@ -473,7 +493,10 @@ private fun SettingsDialog(page: String, navigate: (String)->Unit, current: Came
         Column(Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(7.dp)) {
             val all = page=="设置"
-            if (all) TextButton(onClick={navigate("更新")}) { Text("更新  ·  v" + com.labcamera.android.BuildConfig.VERSION_NAME) }
+            if (all) Row {
+                TextButton(onClick={navigate("专业")}) { Text("专业拍摄") }
+                TextButton(onClick={navigate("更新")}) { Text("更新  ·  v" + com.labcamera.android.BuildConfig.VERSION_NAME) }
+            }
             if (all) Row {
                 TextButton(onClick={navigate("上传")}) {Text("上传配置")}
                 TextButton(onClick={navigate("预设")}) {Text("管理预设")}
@@ -491,7 +514,11 @@ private fun SettingsDialog(page: String, navigate: (String)->Unit, current: Came
                 } }
             }
             if (all || page=="位置") SettingSwitch("写入大致位置",draft.geo){ draft=draft.copy(geo=it) }
-            if (all || page=="快拍") SettingSwitch("快速拍照",draft.fast){ draft=draft.copy(fast=it) }
+            if (all || page=="快拍") {
+                SettingSwitch("快速拍照",draft.fast){ draft=draft.copy(fast=it) }
+                Text("关闭后优先画质及设备可用的高分辨率；拍摄可能较慢。", color = Muted,
+                    style = MaterialTheme.typography.bodySmall)
+            }
             if (all || page=="网格") SettingSwitch("九宫格",draft.grid){ draft=draft.copy(grid=it) }
             if (all || page=="装扮") {
             SettingSwitch("照片框",draft.frame){draft=draft.copy(frame=it)}
