@@ -1,6 +1,14 @@
 package com.labcamera.android.ui
 
 import android.content.Intent
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -71,18 +79,21 @@ import com.labcamera.android.camera.CameraAdjustments
 import java.time.Instant
 import java.util.Locale
 
-private val Background = Color(0xFF050506)
-private val Panel = Color(0xFF1C2128)
-private val Mint = Color(0xFFFFD352)
-private val Muted = Color(0xFFA9B6BF)
+private val Background = Color(0xFF090A0D)
+private val Panel = Color(0xFF1C1E24)
+private val Gold = Color(0xFFFFD164)
+private val Muted = Color(0xFFB9BDC7)
 
 @Composable
 fun LabTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = darkColorScheme(primary = Mint, onPrimary = Color(0xFF15352B),
-            secondary = Color(0xFF9BC4B8), background = Background, surface = Panel,
+        colorScheme = darkColorScheme(primary = Gold, onPrimary = Color(0xFF281D06),
+            primaryContainer = Color(0xFF504021), onPrimaryContainer = Gold,
+            secondaryContainer = Color(0xFF504021), onSecondaryContainer = Gold,
+            surfaceContainerHigh = Panel, outlineVariant = Color(0xFF3B3D45),
+            secondary = Color(0xFFFFDFA0), background = Background, surface = Panel,
             onSurface = Color(0xFFF1F5F6), onBackground = Color(0xFFF1F5F6),
-            surfaceVariant = Color(0xFF29333C), onSurfaceVariant = Muted),
+            surfaceVariant = Color(0xFF303239), onSurfaceVariant = Muted),
         content = content
     )
 }
@@ -257,49 +268,75 @@ fun CameraScreen(
     @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
     @Composable
     fun Header() {
-        Box(Modifier.fillMaxWidth(), contentAlignment=Alignment.Center) {
-            Text(id.ifEmpty { "输入编号" },Modifier.align(Alignment.CenterStart).fillMaxWidth(.38f)
-                .clickable { editing=true }.padding(vertical=12.dp),maxLines=1,overflow=TextOverflow.Ellipsis)
-            IconButton(onClick={expanded=!expanded},enabled=!busy) {
-                Icon(if(expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,"功能区",
-                    Modifier.background(Panel,CircleShape).padding(4.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).heightIn(min = 48.dp).clip(CircleShape)
+                .clickable { editing = true }.padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("#", color = Gold, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                Spacer(Modifier.width(6.dp))
+                Text(id.ifEmpty { "输入编号" }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleSmall)
             }
-            Text(ratios[settings.ratio] + if(settings.geo) " · 定位" else "",
-                Modifier.align(Alignment.CenterEnd).combinedClickable(
-                    enabled = !busy,
-                    onLongClickLabel = "设置比例",
-                    onLongClick = { expanded = false; page = "比例" },
-                    onClick = { cycleRatio() }
-                ).padding(horizontal = 12.dp, vertical = 14.dp),color=Mint)
+            IconButton(onClick = { expanded = !expanded }, enabled = !busy) {
+                Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    if (expanded) "收起功能区" else "展开功能区",
+                    Modifier.size(34.dp).background(if (expanded) Gold else Panel, CircleShape).padding(5.dp),
+                    tint = if (expanded) Background else Color.White)
+            }
+            Row(Modifier.weight(1f).heightIn(min = 48.dp).clip(CircleShape).combinedClickable(
+                enabled = !busy, onLongClickLabel = "设置比例",
+                onLongClick = { expanded = false; page = "比例" }, onClick = { cycleRatio() }
+            ).padding(end = 8.dp), horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically) {
+                if (settings.geo) Icon(Icons.Default.LocationOn, "已开启位置", Modifier.size(18.dp), tint = Gold)
+                Text(ratios[settings.ratio], Modifier.padding(start = 6.dp)
+                    .border(1.dp, Gold.copy(.7f), RoundedCornerShape(7.dp))
+                    .padding(horizontal = 9.dp, vertical = 3.dp), color = Gold,
+                    style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            }
         }
     }
-    if (expanded) androidx.activity.compose.BackHandler { expanded=false }
+
+    if (expanded) androidx.activity.compose.BackHandler { expanded = false }
+
     @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
     @Composable
     fun Tray() {
         val names = listOf("闪光灯","比例","位置","快拍","网格","装扮","预设","上传","设置","专业")
-        val values = listOf(listOf("自动","开","关")[flash],ratios[settings.ratio],
-            if(settings.geo) "开" else "关",if(settings.fast) "开" else "关",if(settings.grid) "开" else "关")
-        Column(Modifier.fillMaxWidth().background(Panel.copy(alpha=.97f),RoundedCornerShape(22.dp))
-            .verticalScroll(rememberScrollState()).padding(10.dp)) {
-            names.chunked(3).forEach { group ->
-                Row {
-                    group.forEach { name ->
-                        val i = names.indexOf(name)
-                        fun detail() { expanded=false; page=name }
-                        Box(Modifier.weight(1f).padding(3.dp).background(Color.White.copy(.07f),RoundedCornerShape(16.dp))
-                            .combinedClickable(onLongClick={detail()},onClick={
-                                when(i) {
-                                    0 -> update(settings.copy(flash=(flash+1)%3))
-                                    1 -> cycleRatio()
-                                    2 -> update(settings.copy(geo=!settings.geo))
-                                    3 -> update(settings.copy(fast=!settings.fast))
-                                    4 -> update(settings.copy(grid=!settings.grid))
-                                    else -> detail()
-                                }
-                            }).height(60.dp),contentAlignment=Alignment.Center) {
-                            Text(name + (values.getOrNull(i)?.let { "  $it" } ?: ""),
-                                color=if(i<5 && values[i]!="关") Mint else Color.White,fontSize=14.sp)
+        val values = listOf(listOf("自动","开","关")[flash], ratios[settings.ratio],
+            if (settings.geo) "开" else "关", if (settings.fast) "开" else "关", if (settings.grid) "开" else "关")
+        val shape = RoundedCornerShape(22.dp)
+        BoxWithConstraints(Modifier.fillMaxWidth().clip(shape).background(Panel.copy(.98f))
+            .border(1.dp, Color.White.copy(.10f), shape)) {
+            val columns = if (maxWidth >= 300.dp * maxOf(1f, LocalDensity.current.fontScale)) 5 else 2
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(8.dp)) {
+                names.indices.toList().chunked(columns).forEachIndexed { row, indices ->
+                    if (columns == 5 && row == 1) HorizontalDivider(Modifier.padding(8.dp))
+                    Row(Modifier.fillMaxWidth()) {
+                        for (i in indices) {
+                            val name = names[i]
+                            val value = values.getOrNull(i)
+                            val active = value != null && value != "关"
+                            fun detail() { expanded = false; page = name }
+                            Column(Modifier.weight(1f).padding(2.dp).clip(RoundedCornerShape(14.dp))
+                                .background(if (active) Gold.copy(.12f) else Color.White.copy(.04f))
+                                .combinedClickable(onLongClickLabel = "设置$name", onLongClick = { detail() }, onClick = {
+                                    when (i) {
+                                        0 -> update(settings.copy(flash = (flash + 1) % 3))
+                                        1 -> cycleRatio()
+                                        2 -> update(settings.copy(geo = !settings.geo))
+                                        3 -> update(settings.copy(fast = !settings.fast))
+                                        4 -> update(settings.copy(grid = !settings.grid))
+                                        else -> detail()
+                                    }
+                                }).padding(vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                ToolIcon(name, if (active) Gold else Color.White)
+                                Text(name, style = MaterialTheme.typography.labelMedium)
+                                if (value != null) Text(value, color = if (active) Gold else Muted,
+                                    style = MaterialTheme.typography.labelSmall)
+                            }
                         }
                     }
                 }
@@ -355,16 +392,23 @@ fun CameraScreen(
 
     @Composable
     fun Controls() {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Spacer(Modifier.width(78.dp))
-            TextButton(enabled = ready && tuning?.focusLocked != true && tuning?.pending != true, onClick = {
-                zoom?.let { controller?.setZoomRatio(1f.coerceIn(it.minZoomRatio, it.maxZoomRatio)) }
-            }) { Text(String.format(Locale.ROOT, "%.1f×", zoom?.zoomRatio ?: 1f)) }
-            TextButton(enabled = initialized && !busy, onClick = { switchCamera() }) { Text(if (front) "前置 ↻" else "后置 ↻") }
+        Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+            TextButton(enabled = ready && tuning?.focusLocked != true && tuning?.pending != true,
+                colors = ButtonDefaults.textButtonColors(containerColor = Panel),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                onClick = {
+                    zoom?.let { controller?.setZoomRatio(1f.coerceIn(it.minZoomRatio, it.maxZoomRatio)) }
+                }) { Text(String.format(Locale.ROOT, "%.1f×", zoom?.zoomRatio ?: 1f), fontWeight = FontWeight.Bold) }
+            TextButton(enabled = initialized && !busy, onClick = { switchCamera() },
+                modifier = Modifier.align(Alignment.CenterEnd)) {
+                Text(if (front) "前置" else "后置", color = Muted, style = MaterialTheme.typography.labelMedium)
+                Spacer(Modifier.width(4.dp))
+                Icon(Icons.Default.Refresh, if (front) "切换到后置镜头" else "切换到前置镜头", Modifier.size(19.dp))
+            }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick=::album,modifier=Modifier.size(56.dp).background(Panel,CircleShape)) {
-                Canvas(Modifier.size(26.dp).semantics { contentDescription = "打开相册" }) {
+            IconButton(onClick=::album,modifier=Modifier.size(54.dp).background(Panel,CircleShape).border(1.dp,Color.White.copy(.10f),CircleShape)) {
+                Canvas(Modifier.size(22.dp).semantics { contentDescription = "打开相册" }) {
                     val u=size.width/24f
                     drawRoundRect(Color.White,cornerRadius=androidx.compose.ui.geometry.CornerRadius(4*u),
                         style=androidx.compose.ui.graphics.drawscope.Stroke(1.7f*u))
@@ -375,29 +419,29 @@ fun CameraScreen(
                 }
             }
             // Material icon button supplies accessibility role and disabled state.
-            IconButton(onClick = { shoot() }, enabled = canShoot, modifier = Modifier.semantics { contentDescription="拍照" }.size(76.dp)
-                .border(2.dp, if (canShoot) Color.White else Muted.copy(alpha = .5f), CircleShape)) {
-                if (busy) CircularProgressIndicator(Modifier.size(34.dp), color = Mint, strokeWidth = 3.dp)
-                else Box(Modifier.size(60.dp).background(if (canShoot) Color.White else Muted.copy(alpha = .3f), CircleShape),
+            IconButton(onClick = { shoot() }, enabled = canShoot, modifier = Modifier.semantics { contentDescription="拍照" }.size(80.dp)
+                .border(3.dp, if (canShoot) Gold else Muted.copy(alpha = .5f), CircleShape)) {
+                if (busy) CircularProgressIndicator(Modifier.size(34.dp), color = Gold, strokeWidth = 3.dp)
+                else Box(Modifier.size(64.dp).background(if (canShoot) Color.White else Muted.copy(alpha = .3f), CircleShape),
                     contentAlignment = Alignment.Center) {
                     Spacer(Modifier.size(1.dp))
                 }
             }
-            IconButton(onClick={editing=true},modifier=Modifier.size(56.dp).background(Panel,CircleShape)) {
+            IconButton(onClick={editing=true},modifier=Modifier.size(54.dp).background(Panel,CircleShape).border(1.dp,Color.White.copy(.10f),CircleShape)) {
                 Icon(Icons.Default.Edit,"改编号")
             }
         }
-        Text(status, Modifier.fillMaxWidth().padding(top = 4.dp), style = MaterialTheme.typography.bodySmall,
+        Text(status, Modifier.fillMaxWidth().padding(top = 10.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall,
             color = if (error != null || cameraError != null || state is CaptureState.Failed) MaterialTheme.colorScheme.error else Muted,
             maxLines = 3, overflow = TextOverflow.Ellipsis)
-        Text(FileNameGenerator.DIRECTORY,
+        Text(FileNameGenerator.DIRECTORY, Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
             style = MaterialTheme.typography.labelSmall, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 
     Surface(color = Background, modifier = Modifier.fillMaxSize()) {
         // The three subcomposition slots remain stable during rotation, so
         // the PreviewView is not attached to two different AndroidView holders.
-        SubcomposeLayout(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 14.dp, vertical = 8.dp)) { constraints ->
+        SubcomposeLayout(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 8.dp, vertical = 6.dp)) { constraints ->
             val w = constraints.maxWidth
             val h = constraints.maxHeight
             val gap = 8.dp.roundToPx()
@@ -464,23 +508,83 @@ fun CameraScreen(
 }
 
 @Composable
+private fun ToolIcon(name: String, tint: Color) {
+    val icon = when (name) {
+        "位置" -> Icons.Default.LocationOn
+        "装扮" -> Icons.Default.Edit
+        "预设" -> Icons.Default.Star
+        "设置" -> Icons.Default.Settings
+        else -> null
+    }
+    if (icon != null) {
+        Icon(icon, null, Modifier.size(22.dp), tint = tint)
+        return
+    }
+    Canvas(Modifier.size(22.dp)) {
+        val u = size.width / 24f
+        fun line(x: Int, y: Int, endX: Int, endY: Int) {
+            drawLine(tint, Offset(x*u,y*u), Offset(endX*u,endY*u), 1.8f*u, StrokeCap.Round)
+        }
+        when (name) {
+            "闪光灯" -> {
+                val bolt = Path().apply {
+                    moveTo(13*u, 1*u); lineTo(4*u, 14*u); lineTo(11*u, 14*u)
+                    lineTo(10*u, 23*u); lineTo(20*u, 9*u); lineTo(13*u, 9*u); close()
+                }
+                drawPath(bolt, tint)
+            }
+            "比例", "网格" -> {
+                val inset = if (name == "比例") 5*u else 2*u
+                drawRoundRect(tint, Offset(2*u,inset), Size(20*u,24*u-2*inset),
+                    CornerRadius(2*u), style = Stroke(1.7f*u))
+                if (name == "网格") for (i in listOf(9,15)) {
+                    line(i,2,i,22); line(2,i,22,i)
+                }
+            }
+            "快拍" -> {
+                drawCircle(tint, 8*u, Offset(12*u,14*u), style = Stroke(1.8f*u))
+                line(10,2,14,2); line(18,8,20,6); line(12,14,15,10)
+            }
+            "上传" -> {
+                line(12,3,12,15); line(7,8,12,3); line(12,3,17,8)
+                line(4,15,4,20); line(4,20,20,20); line(20,20,20,15)
+            }
+            "专业" -> for (y in listOf(5,12,19)) {
+                val x = if (y == 12) 16 else 8
+                line(3,y,x-2,y); line(x+2,y,21,y)
+                drawCircle(tint, 2*u, Offset(x*u,y*u), style = Stroke(1.8f*u))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SectionTitle(label: String) {
+    Text(label, Modifier.padding(top = 6.dp), color = Gold,
+        style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+}
+
+@Composable
 private fun IdDialog(current: String, history: () -> Unit, onDismiss: () -> Unit, onApply: (String) -> Unit) {
     var draft by rememberSaveable { mutableStateOf(current) }
     val valid = FileNameGenerator.validId(draft)
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("输入实验编号") }, text = {
-        Column {
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("实验编号", fontWeight = FontWeight.SemiBold) }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
             OutlinedTextField(value = draft, onValueChange = {
                 if (it.length <= FileNameGenerator.MAX_ID_LENGTH && it.none { c -> Character.isISOControl(c) }) draft = it
-            }, singleLine = true, label = { Text("实验编号") }, placeholder = { Text("例如 LAB-001#") },
+            }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+                singleLine = true, leadingIcon = { Text("#", color = Gold, fontSize = 20.sp) }, placeholder = { Text("例如 LAB-001#") },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { if (valid) onApply(draft.trim()) }))
             Spacer(Modifier.height(8.dp))
-            Row {
-                TextButton(onClick={draft=""}) { Text("清空") }
-                TextButton(onClick=history) { Text("历史") }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick=history) { Text("最近编号") }
+                TextButton(enabled = draft.isNotEmpty(), onClick={draft=""}) { Text("清空") }
             }
-            Text(if (valid) FileNameGenerator.safeId(draft) + "_001.jpg" else "编号不能为空，最多120个字符",
-                color = Muted, style = MaterialTheme.typography.bodySmall)
+            Text(if (valid) "示例  " + FileNameGenerator.safeId(draft) + "_001.jpg"
+                else "请输入有效编号，最多 ${FileNameGenerator.MAX_ID_LENGTH} 个字符",
+                color = if (valid) Muted else MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall)
         }
     }, confirmButton = { Button(onClick = { onApply(draft.trim()) }, enabled = valid) { Text("确定") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } })
@@ -493,23 +597,36 @@ private fun SettingsDialog(page: String, navigate: (String)->Unit, current: Came
         Column(Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(7.dp)) {
             val all = page=="设置"
-            if (all) Row {
-                TextButton(onClick={navigate("专业")}) { Text("专业拍摄") }
-                TextButton(onClick={navigate("更新")}) { Text("更新  ·  v" + com.labcamera.android.BuildConfig.VERSION_NAME) }
-            }
-            if (all) Row {
-                TextButton(onClick={navigate("上传")}) {Text("上传配置")}
-                TextButton(onClick={navigate("预设")}) {Text("管理预设")}
+            if (all) {
+                for (destination in listOf("专业", "上传", "预设", "更新")) {
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable { navigate(destination) }.heightIn(min = 48.dp).padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        if (destination == "更新") Icon(Icons.Default.Refresh, null, Modifier.size(22.dp), tint = Gold)
+                        else ToolIcon(destination, Gold)
+                        Text(when (destination) {
+                            "专业" -> "专业拍摄"
+                            "上传" -> "上传配置"
+                            "预设" -> "管理预设"
+                            else -> "检查更新"
+                        }, Modifier.weight(1f).padding(horizontal = 10.dp))
+                        if (destination == "更新") Text("v" + com.labcamera.android.BuildConfig.VERSION_NAME,
+                            color = Muted, style = MaterialTheme.typography.labelMedium)
+                        Icon(Icons.Default.KeyboardArrowRight, null, tint = Muted)
+                    }
+                }
+                SectionTitle("拍摄")
             }
             if (all || page=="闪光灯") {
                 Text("闪光灯")
-                Row { listOf("自动","打开","关闭").forEachIndexed { i,v ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { listOf("自动","打开","关闭").forEachIndexed { i,v ->
                     FilterChip(draft.flash==i,{draft=draft.copy(flash=i)},{Text(v)})
                 } }
             }
             if (all || page=="比例") {
                 Text("照片比例")
-                Row { ratios.forEachIndexed { i,v ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { ratios.forEachIndexed { i,v ->
                     FilterChip(draft.ratio==i,{draft=draft.copy(ratio=i)},{Text(v)})
                 } }
             }
@@ -521,6 +638,10 @@ private fun SettingsDialog(page: String, navigate: (String)->Unit, current: Came
             }
             if (all || page=="网格") SettingSwitch("九宫格",draft.grid){ draft=draft.copy(grid=it) }
             if (all || page=="装扮") {
+            if (all) {
+                HorizontalDivider()
+                SectionTitle("边框与水印")
+            }
             SettingSwitch("照片框",draft.frame){draft=draft.copy(frame=it)}
             if (draft.frame) {
                 Palette("边框颜色",draft.edge){draft=draft.copy(edge=it)}
@@ -547,7 +668,7 @@ private fun SettingsDialog(page: String, navigate: (String)->Unit, current: Came
             }
             if (all) {
             HorizontalDivider()
-            Text("文件命名", fontWeight = FontWeight.SemiBold)
+            SectionTitle("文件命名")
             for (pattern in NamePattern.entries) {
                 Row(Modifier.fillMaxWidth().clickable { draft = draft.copy(pattern = pattern) },
                     verticalAlignment = Alignment.CenterVertically) {
@@ -577,7 +698,7 @@ private fun Palette(label:String, selected:Int, choose:(Int)->Unit) {
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
         listOf(0xffffffff,0xff000000,0xff9756ff,0xffff5050,0xffffd352,0xff50dc98,0xff429aff).forEach {
             Box(Modifier.size(32.dp).border(if(it.toInt()==selected) 3.dp else 1.dp,
-                if(it.toInt()==selected) Mint else Muted,CircleShape).padding(5.dp)
+                if(it.toInt()==selected) Gold else Muted,CircleShape).padding(5.dp)
                 .background(Color(it.toInt()),CircleShape).clickable { choose(it.toInt()) })
         }
     }

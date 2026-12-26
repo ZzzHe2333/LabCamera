@@ -20,7 +20,7 @@ internal fun ProfessionalDialog(settings: CameraSettings, tuning: CameraAdjustme
     AlertDialog(onDismissRequest = close, title = { Text("专业拍摄") }, text = {
         Column(Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            Text("拍摄模式", style = MaterialTheme.typography.titleMedium)
+            SectionTitle("拍摄模式")
             ParamSwitch("快速拍照", settings.fast, idle, { onChange(settings.copy(fast = it)) })
             Text(if (settings.fast) "速度优先" else "画质优先 · 尽量保留可用像素",
                 style = MaterialTheme.typography.bodySmall)
@@ -37,7 +37,7 @@ internal fun ProfessionalDialog(settings: CameraSettings, tuning: CameraAdjustme
             Text("对比实验样品时建议使用标准模式。厂商算法可能改变色彩、曝光和细节；不等同于系统原生相机的完整算法。",
                 style = MaterialTheme.typography.bodySmall)
             HorizontalDivider()
-            Text("曝光和锁定", style = MaterialTheme.typography.titleMedium)
+            SectionTitle("曝光和锁定")
             if (tuning != null && tuning.exposureSupported) {
                 Text(String.format(Locale.ROOT, "曝光补偿  %+.2f EV", tuning.exposureIndex * tuning.evStep))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
@@ -64,7 +64,7 @@ internal fun ProfessionalDialog(settings: CameraSettings, tuning: CameraAdjustme
             Text("锁定前请对准样品并等取景稳定。AF 锁定会固定中心焦点并暂停缩放/触摸对焦；AE 锁定需关闭闪光灯和暗光增强。换镜头、重启相机或切换比例后需重新锁定。",
                 style = MaterialTheme.typography.bodySmall)
             HorizontalDivider()
-            Text("Android 15+ 暗光预览", style = MaterialTheme.typography.titleMedium)
+            SectionTitle("Android 15+ 暗光预览")
             ParamSwitch("暗光自动增强", tuning?.boostEnabled == true,
                 idle && tuning?.boostSupported == true && tuning?.aeLocked != true,
                 { enabled -> tuning?.setBoost(enabled) { onChange(settings.copy(lowLight = it)) } })
@@ -74,7 +74,7 @@ internal fun ProfessionalDialog(settings: CameraSettings, tuning: CameraAdjustme
             if (!idle) LinearProgressIndicator(Modifier.fillMaxWidth())
             tuning?.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
-    }, confirmButton = { TextButton(onClick = close) { Text("完成") } })
+    }, confirmButton = { Button(onClick = close) { Text("完成") } })
 }
 
 @Composable
