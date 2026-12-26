@@ -18,7 +18,7 @@ object FileNameGenerator {
         id.trim().isNotEmpty() && id.length <= MAX_ID_LENGTH && id.none { Character.isISOControl(it) }
 
     // Preserve common identifiers (including '#'). Add a hash if sanitization changes
-    // the identifier, so e.g. AB/C and AB:C cannot silently share a folder.
+    // the identifier, so e.g. AB/C and AB:C cannot silently share a filename prefix.
     // Reserve the ~ prefix for transformed names to avoid collisions with literal IDs.
     fun safeId(raw: String): String {
         require(validId(raw)) { "实验编号无效" }
@@ -52,7 +52,7 @@ object FileNameGenerator {
         return result.toString().trimEnd('.', ' ')
     }
 
-    fun directory(safeId: String) = "DCIM/LabCamera/$safeId/"
+    const val DIRECTORY = "DCIM/ZzzCamera/"
 
     fun name(safeId: String, pattern: NamePattern, sequence: Long, time: Instant, zone: ZoneId = ZoneId.systemDefault()): String {
         require(sequence > 0)

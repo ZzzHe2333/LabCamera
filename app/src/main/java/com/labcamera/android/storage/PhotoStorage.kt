@@ -20,12 +20,12 @@ class PhotoStorage(context: Context) {
     fun save(file: File, id: String, settings: CameraSettings, time: Instant,
              width: Int, height: Int, downsampled: Boolean): SavedPhoto {
         val safe = FileNameGenerator.safeId(id)
-        val directory = FileNameGenerator.directory(safe)
-        val key = FileNameGenerator.hash(directory)
+        val directory = FileNameGenerator.DIRECTORY
+        val key = FileNameGenerator.hash(safe.lowercase(java.util.Locale.ROOT))
         val names = mutableSetOf<String>()
         resolver.query(media, arrayOf(MediaStore.Images.Media.DISPLAY_NAME),
             "${MediaStore.Images.Media.RELATIVE_PATH}=?", arrayOf(directory), null)?.use { cursor ->
-            while (cursor.moveToNext()) cursor.getString(0)?.let(names::add)
+            while (cursor.moveToNext()) cursor.getString(0)?.takeIf { it.startsWith("${safe}_", ignoreCase = true) }?.let(names::add)
         }
         val highest = names.mapNotNull { FileNameGenerator.serialFromName(safe, it) }.maxOrNull() ?: 0L
         var next = maxOf(prefs.getLong(key, 0L), highest) + 1

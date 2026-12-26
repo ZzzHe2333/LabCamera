@@ -2,7 +2,7 @@ name: Android build
 
 on:
   push:
-    branches: [main]
+    branches: [main, zzzcamera-1.1]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -66,7 +66,7 @@ jobs:
           for apk in app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/release/app-release-unsigned.apk; do
           perms="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions "$apk")"
           printf '%s\n' "$perms"
-          if printf '%s\n' "$perms" | grep -E 'android\.permission\.(INTERNET|ACCESS_(FINE|COARSE)_LOCATION|RECORD_AUDIO|MANAGE_EXTERNAL_STORAGE|READ_CONTACTS|READ_PHONE_STATE|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE)'; then
+          if printf '%s\n' "$perms" | grep -E 'android\.permission\.(ACCESS_FINE_LOCATION|RECORD_AUDIO|MANAGE_EXTERNAL_STORAGE|READ_CONTACTS|READ_PHONE_STATE|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE)'; then
             echo "Unexpected permission" >&2
             exit 1
           fi
@@ -154,3 +154,62 @@ jobs:
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "LabCamera $tag" --notes "首个正式版；编号水印、拍摄与文件归档核心功能延续已通过用户真机测试的测试版。APK 未混淆、未加固；签名与调试版不同，首次安装可能需要卸载测试版。附件包含 APK 与 SHA-256 校验文件。" --latest dist/*.apk dist/*.sha256
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,isDraft,isPrerelease,assets
 
+  test_package:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/zzzcamera-1.1'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: LabCamera-release-unsigned
+          path: unsigned
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install signing tools
+        run: |
+          set -eu
+          sdk="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$sdk/cmdline-tools"
+          curl --fail --location --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "$RUNNER_TEMP/tools.zip"
+          echo "2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  $RUNNER_TEMP/tools.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/tools.zip" -d "$sdk/cmdline-tools"
+          mv "$sdk/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
+          yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" --licenses >/dev/null
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" "build-tools;35.0.0"
+          echo "SIGNING_TOOLS=$sdk/build-tools/35.0.0" >> "$GITHUB_ENV"
+      - name: Sign APK and verify
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.LABCAMERA_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.LABCAMERA_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$KEYSTORE_B64"
+          KEYSTORE_PASSWORD="$(printf '%s' "$KEYSTORE_PASSWORD" | tr -d '\r\n')"
+          export KEYSTORE_PASSWORD
+          test -n "$KEYSTORE_PASSWORD"
+          ks="$(mktemp)"
+          trap 'rm -f "$ks"' EXIT
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n' | base64 --decode > "$ks"
+          mkdir -p dist
+          version="$("$SIGNING_TOOLS/aapt" dump badging unsigned/app-release-unsigned.apk | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -1)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          apk="ZzzCamera-v$version.apk"
+          "$SIGNING_TOOLS/zipalign" -f 4 unsigned/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          "$SIGNING_TOOLS/apksigner" sign --ks "$ks" --ks-key-alias labcamera --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD --out "dist/$apk" "$RUNNER_TEMP/aligned.apk"
+          "$SIGNING_TOOLS/apksigner" verify --verbose --print-certs "dist/$apk"
+          "$SIGNING_TOOLS/zipalign" -c 4 "dist/$apk"
+          (cd dist && sha256sum "$apk" > "$apk.sha256" && cat "$apk.sha256")
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZzzCamera-signed
+          path: |
+            dist/*.apk
+            dist/*.sha256

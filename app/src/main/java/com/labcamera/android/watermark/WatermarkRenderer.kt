@@ -25,13 +25,20 @@ object WatermarkRenderer {
     // Shared for the live preview and the JPEG, with dimensions in the respective
     // coordinate spaces. A StaticLayout wraps Chinese and long uninterrupted codes.
     fun draw(canvas: Canvas, width: Float, height: Float, label: String, settings: CameraSettings) {
-        if (label.isBlank() || width <= 0 || height <= 0) return
+        if (width <= 0 || height <= 0) return
         val short = min(width, height)
-        val margin = short * 0.015f
+        val border = if (settings.frame) short * settings.thickness / 400f else 0f
+        if (border > 0) canvas.drawRect(0f, 0f, width, height, Paint().apply {
+            color = settings.edge
+            style = Paint.Style.STROKE
+            strokeWidth = border * 2
+        })
+        if (!settings.mark || label.isBlank()) return
+        val margin = short * 0.015f + border
         val pad = short * 0.012f
         val maxTextWidth = (width - 2 * (margin + pad)).toInt().coerceAtLeast(1)
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = settings.ink
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
         fun layoutAt(size: Float): StaticLayout {
@@ -53,7 +60,7 @@ object WatermarkRenderer {
         val y = if (settings.corner.bottom) height - margin - boxHeight else margin
         if (settings.background) {
             val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.BLACK
+                color = settings.paper
                 alpha = (settings.opacity * 255 / 100).coerceIn(0, 255)
             }
             canvas.drawRoundRect(RectF(x, y, x + boxWidth, y + boxHeight), pad * 0.45f, pad * 0.45f, bg)

@@ -3,6 +3,7 @@ package com.labcamera.android.camera
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.ColorSpace
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
@@ -20,40 +21,66 @@ import java.util.Locale
 data class ProcessedPhoto(val width: Int, val height: Int, val downsampled: Boolean)
 
 object PhotoProcessor {
-    fun process(input: File, output: File, id: String, settings: CameraSettings, time: Instant): ProcessedPhoto {
+    fun process(input: File, output: File, id: String, settings: CameraSettings, time: Instant, location: android.location.Location?): ProcessedPhoto {
         val exif = ExifInterface(input.absolutePath)
         val orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(input.absolutePath, bounds)
         check(bounds.outWidth > 0 && bounds.outHeight > 0) { "无法读取原始照片" }
-        // Bound the two ARGB buffers needed for rotated images; avoid OOM on large sensors.
-        val maxPixels = (Runtime.getRuntime().maxMemory() / 14L).coerceIn(1_000_000L, 24_000_000L)
-        var sample = 1
-        while (bounds.outWidth.toLong() * bounds.outHeight / sample / sample > maxPixels) sample *= 2
+        val normal = orientation == ExifInterface.ORIENTATION_NORMAL || orientation == ExifInterface.ORIENTATION_UNDEFINED
+        // An undecorated, uncropped quality-mode JPEG can retain its original compressed pixels.
+        // Do not copy an image carrying an existing location; the normal pipeline strips old metadata.
+        if (normal && canKeepJpeg(bounds.outWidth, bounds.outHeight, settings.ratio,
+                settings.mark || settings.frame, settings.fast, settings.quality) &&
+            GPS_TAGS.none { exif.getAttribute(it) != null } && exif.getAttribute(ExifInterface.TAG_XMP) == null) {
+            input.copyTo(output, overwrite = true)
+            writeExif(exif, output, id, time, location)
+            return ProcessedPhoto(bounds.outWidth, bounds.outHeight, false)
+        }
+        val runtime = Runtime.getRuntime()
+        val available = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+        val needsTransform = !normal || cropSize(bounds.outWidth, bounds.outHeight, settings.ratio) !=
+            (bounds.outWidth to bounds.outHeight)
+        var sample = initialSample(bounds.outWidth, bounds.outHeight, available, needsTransform)
+        while (true) {
+            try {
+                return render(input, output, exif, orientation, sample, id, settings, time, location)
+            } catch (oom: OutOfMemoryError) {
+                // Retry with a smaller bitmap only on memory pressure; never silently lower JPEG quality.
+                if (sample >= 16) throw oom
+                sample *= 2
+            }
+        }
+    }
+
+    private fun render(input: File, output: File, exif: ExifInterface, orientation: Int, sample: Int,
+        id: String, settings: CameraSettings, time: Instant, location: android.location.Location?): ProcessedPhoto {
         val decoded = BitmapFactory.decodeFile(input.absolutePath, BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
             inMutable = true
+            inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
         }) ?: error("照片解码失败")
         var upright: Bitmap? = null
         try {
             val matrix = orientationMatrix(orientation)
-            val image = if (matrix.isIdentity) decoded else {
-                val mapped = RectF(0f, 0f, decoded.width.toFloat(), decoded.height.toFloat())
-                matrix.mapRect(mapped)
-                matrix.postTranslate(-mapped.left, -mapped.top)
-                Bitmap.createBitmap(kotlin.math.round(mapped.width()).toInt(), kotlin.math.round(mapped.height()).toInt(), Bitmap.Config.ARGB_8888).also {
+            val mapped = RectF(0f, 0f, decoded.width.toFloat(), decoded.height.toFloat())
+            matrix.mapRect(mapped)
+            val (w, h) = cropSize(mapped.width().toInt(), mapped.height().toInt(), settings.ratio)
+            matrix.postTranslate(-mapped.left - (mapped.width() - w) / 2,
+                -mapped.top - (mapped.height() - h) / 2)
+            val image = if (matrix.isIdentity && w == decoded.width && h == decoded.height) decoded
+                else Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
                     upright = it
                     Canvas(it).drawBitmap(decoded, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
                     decoded.recycle()
                 }
-            }
             WatermarkRenderer.draw(Canvas(image), image.width.toFloat(), image.height.toFloat(),
                 WatermarkRenderer.label(id, settings, time), settings)
             output.outputStream().use {
                 check(image.compress(Bitmap.CompressFormat.JPEG, settings.quality, it)) { "JPEG 编码失败" }
             }
-            writeExif(exif, output, id, time)
+            writeExif(exif, output, id, time, location)
             return ProcessedPhoto(image.width, image.height, sample > 1)
         } finally {
             upright?.recycle()
@@ -73,12 +100,13 @@ object PhotoProcessor {
         }
     }
 
-    private fun writeExif(source: ExifInterface, file: File, id: String, time: Instant) {
+    private fun writeExif(source: ExifInterface, file: File, id: String, time: Instant, location: android.location.Location?) {
         val target = ExifInterface(file.absolutePath)
         val tags = listOf(ExifInterface.TAG_MAKE, ExifInterface.TAG_MODEL,
             ExifInterface.TAG_DATETIME_ORIGINAL, ExifInterface.TAG_EXPOSURE_TIME,
             ExifInterface.TAG_F_NUMBER, ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
-            ExifInterface.TAG_FOCAL_LENGTH, ExifInterface.TAG_FLASH, ExifInterface.TAG_WHITE_BALANCE)
+            ExifInterface.TAG_FOCAL_LENGTH, ExifInterface.TAG_FLASH, ExifInterface.TAG_WHITE_BALANCE,
+            ExifInterface.TAG_EXPOSURE_BIAS_VALUE)
         for (tag in tags) source.getAttribute(tag)?.let { target.setAttribute(tag, it) }
         if (target.getAttribute(ExifInterface.TAG_MAKE) == null) target.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER)
         if (target.getAttribute(ExifInterface.TAG_MODEL) == null) target.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL)
@@ -91,8 +119,18 @@ object PhotoProcessor {
         target.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
         target.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, id)
         target.setAttribute(ExifInterface.TAG_USER_COMMENT, id)
-        target.setAttribute(ExifInterface.TAG_SOFTWARE, "LabCamera ${BuildConfig.VERSION_NAME}")
-        // Re-encoded JPEG contains no original GPS or embedded thumbnail.
+        target.setAttribute(ExifInterface.TAG_SOFTWARE, "ZzzCamera ${BuildConfig.VERSION_NAME}")
+        location?.let { target.setGpsInfo(it) }
         target.saveAttributes()
     }
+
+    private val GPS_TAGS = listOf(
+        "GPSVersionID", "GPSLatitudeRef", "GPSLatitude", "GPSLongitudeRef", "GPSLongitude",
+        "GPSAltitudeRef", "GPSAltitude", "GPSTimeStamp", "GPSSatellites", "GPSStatus",
+        "GPSMeasureMode", "GPSDOP", "GPSSpeedRef", "GPSSpeed", "GPSTrackRef", "GPSTrack",
+        "GPSImgDirectionRef", "GPSImgDirection", "GPSMapDatum", "GPSDestLatitudeRef",
+        "GPSDestLatitude", "GPSDestLongitudeRef", "GPSDestLongitude", "GPSDestBearingRef",
+        "GPSDestBearing", "GPSDestDistanceRef", "GPSDestDistance", "GPSProcessingMethod",
+        "GPSAreaInformation", "GPSDateStamp", "GPSDifferential", "GPSHPositioningError"
+    )
 }

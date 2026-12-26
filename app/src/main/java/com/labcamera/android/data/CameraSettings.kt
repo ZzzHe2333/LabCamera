@@ -24,7 +24,20 @@ data class CameraSettings(
     val date: Boolean = false,
     val pattern: NamePattern = NamePattern.SEQUENCE,
     val quality: Int = 98,
-    val grid: Boolean = false
+    val grid: Boolean = false,
+    val fast: Boolean = false,
+    val geo: Boolean = false,
+    val flash: Int = 2,
+    val ratio: Int = 0,
+    val mark: Boolean = true,
+    val ink: Int = -1,
+    val paper: Int = 0xff000000.toInt(),
+    val frame: Boolean = false,
+    val edge: Int = 0xff9756ff.toInt(),
+    val thickness: Int = 1,
+    val selfie: Boolean = false,
+    val extension: Int = 0,
+    val lowLight: Boolean = true
 )
 
 class SettingsRepository(context: Context) {
@@ -43,7 +56,7 @@ class SettingsRepository(context: Context) {
             .putString("history", JSONArray(history).toString()).apply()
     }
 
-    fun settings() = CameraSettings(
+    private fun legacy() = CameraSettings(
         corner = enumValue(prefs.getString("corner", null), Corner.BOTTOM_LEFT),
         fontPercent = prefs.getFloat("size", 4.3f).coerceIn(2f, 8f),
         background = prefs.getBoolean("background", true),
@@ -54,11 +67,66 @@ class SettingsRepository(context: Context) {
         grid = prefs.getBoolean("grid", false)
     )
 
-    fun saveSettings(s: CameraSettings) {
-        prefs.edit().putString("corner", s.corner.name).putFloat("size", s.fontPercent)
-            .putBoolean("background", s.background).putInt("opacity", s.opacity)
-            .putBoolean("date", s.date).putString("pattern", s.pattern.name)
-            .putInt("quality", s.quality).putBoolean("grid", s.grid).apply()
+
+    fun names() = prefs.all.keys.filter { it.startsWith("preset.") }.map { it.removePrefix("preset.") }.sorted()
+    fun defaultName() = prefs.getString("startup", "").orEmpty()
+    fun startup(name: String) = prefs.edit().putString("startup", name).apply()
+    fun remove(name: String) {
+        if (name == defaultName()) startup("")
+        prefs.edit().remove("preset.$name").apply()
+    }
+    fun settings(name: String = ""): CameraSettings {
+        val fallback = legacy()
+        val key = if (name.isEmpty()) "current" else "preset.$name"
+        val json = org.json.JSONObject(prefs.getString(key, "{}") ?: "{}")
+        return CameraSettings(
+            corner = enumValue(json.optString("corner"), fallback.corner),
+            fontPercent = json.optDouble("fontPercent", fallback.fontPercent.toDouble()).toFloat(),
+            background = json.optBoolean("background", fallback.background),
+            opacity = json.optInt("opacity", fallback.opacity),
+            date = json.optBoolean("date", fallback.date),
+            pattern = enumValue(json.optString("pattern"), fallback.pattern),
+            quality = json.optInt("quality", fallback.quality),
+            grid = json.optBoolean("grid", fallback.grid),
+            fast = json.optBoolean("fast", fallback.fast),
+            geo = json.optBoolean("geo", fallback.geo),
+            flash = json.optInt("flash", fallback.flash),
+            ratio = json.optInt("ratio", fallback.ratio),
+            mark = json.optBoolean("mark", fallback.mark),
+            ink = json.optInt("ink", fallback.ink),
+            paper = json.optInt("paper", fallback.paper),
+            frame = json.optBoolean("frame", fallback.frame),
+            edge = json.optInt("edge", fallback.edge),
+            thickness = json.optInt("thickness", fallback.thickness),
+            selfie = json.optBoolean("selfie", fallback.selfie),
+            extension = json.optInt("extension", fallback.extension).coerceIn(0, 2),
+            lowLight = json.optBoolean("lowLight", fallback.lowLight),
+        )
+    }
+    fun saveSettings(s: CameraSettings, name: String = "") {
+        val json = org.json.JSONObject()
+            .put("corner", s.corner.name)
+            .put("fontPercent", s.fontPercent.toDouble())
+            .put("background", s.background)
+            .put("opacity", s.opacity)
+            .put("date", s.date)
+            .put("pattern", s.pattern.name)
+            .put("quality", s.quality)
+            .put("grid", s.grid)
+            .put("fast", s.fast)
+            .put("geo", s.geo)
+            .put("flash", s.flash)
+            .put("ratio", s.ratio)
+            .put("mark", s.mark)
+            .put("ink", s.ink)
+            .put("paper", s.paper)
+            .put("frame", s.frame)
+            .put("edge", s.edge)
+            .put("thickness", s.thickness)
+            .put("selfie", s.selfie)
+            .put("extension", s.extension)
+            .put("lowLight", s.lowLight)
+        prefs.edit().putString(if (name.isEmpty()) "current" else "preset.$name", json.toString()).apply()
     }
 
     private inline fun <reified T : Enum<T>> enumValue(value: String?, default: T): T =

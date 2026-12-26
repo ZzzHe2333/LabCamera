@@ -12,7 +12,7 @@ class FileNameGeneratorTest {
     @Test fun sampleIdAndNumberArePreserved() {
         val id = FileNameGenerator.safeId("20261223-7#")
         assertEquals("20261223-7#", id)
-        assertEquals("DCIM/LabCamera/20261223-7#/", FileNameGenerator.directory(id))
+        assertEquals("DCIM/ZzzCamera/", FileNameGenerator.DIRECTORY)
         assertEquals("20261223-7#_001.jpg", FileNameGenerator.name(id, NamePattern.SEQUENCE, 1, instant))
         assertEquals("20261223-7#_1000.jpg", FileNameGenerator.name(id, NamePattern.SEQUENCE, 1000, instant))
     }
