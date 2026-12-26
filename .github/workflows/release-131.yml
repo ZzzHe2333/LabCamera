@@ -1,0 +1,36 @@
+name: Publish verified ZzzCamera v1.3.1
+on:
+  push:
+    branches: [release/zzzcamera-v1.3.1]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'ZzzHe2333/LabCamera'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Retrieve signed files and verify pinned hashes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh run download 51891304538 -n ZzzCamera-signed -D dist
+          cd dist
+          echo '82c160d1ce7c2520ea5a8530dd3d99f19f73e41ab6470a3c4df6d2e484b98b6e  ZzzCamera-v1.3.1.apk' | sha256sum -c -
+          echo 'd0458e51f46d55e4857cb87e08c0ddae970dd7c80cd5263f1874120547556852  ZzzCamera-v1.3.1.apk.sha256' | sha256sum -c -
+          sha256sum -c ZzzCamera-v1.3.1.apk.sha256
+          test "$(gh release view --json tagName -q .tagName)" = v1.3.0
+          cat > notes.md <<'EOF'
+          ## 本次更新
+          - 深色拍摄界面搭配暖金色高亮，突出实验编号、照片比例和快门状态。
+          - 下拉工具面板显示图标和开关状态，窄屏或大字体下自动调整列数。
+          - 优化编号输入和专业设置，保留左侧相册、中间拍照、右侧改编号的布局。
+
+          ## 安装与验证
+          在 Assets 下载 ZzzCamera-v1.3.1.apk，支持 Android 10 及以上。附 SHA-256 校验文件。
+          构建、单元测试、权限检查、Android Lint 和签名验证均已通过。新版界面尚未完成真机视觉验证。
+          EOF
+          gh release create v1.3.1 --target ebbaedf501f7d9812accd4affeb315558d8a824c5c45168d3c906967bb117861 --title 'ZzzCamera v1.3.1 · 拍摄界面与设置优化' --notes-file notes.md --latest ZzzCamera-v1.3.1.apk ZzzCamera-v1.3.1.apk.sha256
