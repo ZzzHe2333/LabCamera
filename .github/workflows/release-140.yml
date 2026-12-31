@@ -1,0 +1,33 @@
+name: Publish verified ZzzCamera v1.4.0
+on:
+  push:
+    branches: [release/zzzcamera-v1.4.0]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify signed build and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh run download 52931092671 -n ZzzCamera-signed -D dist
+          cd dist
+          echo '8cca00051c1fc48431ae45f030d78f9e494973e38a804f06fc5e1badf0753dbc  ZzzCamera-v1.4.0.apk' | cmp - ZzzCamera-v1.4.0.apk.sha256
+          sha256sum -c ZzzCamera-v1.4.0.apk.sha256
+          test "$(gh release view --json tagName -q .tagName)" = v1.3.1
+          cat > notes.md <<'EOF'
+          ## 多摄像头选择
+          - 点击倍率左侧的「镜头」，选择系统开放的前后摄像头或物理镜头。保留一键前后切换。
+          - 显示镜头 ID，数据可用时显示实际焦距及估算等效焦距。支持记忆选择和保存到预设。
+          - 切换时关闭闪光灯，指定物理镜头时暂停厂商增强。镜头启动失败或前台持续无预览时尝试恢复同侧自动选择。
+
+          ## 安装
+          Android 10 及以上，请下载下方 ZzzCamera-v1.4.0.apk。附 SHA-256 校验文件。
+          构建、单元测试、权限检查、Lint 和签名验证已通过。镜头开放范围取决于设备，尚未完成真机验证。
+          EOF
+          gh release create v1.4.0 --target 24c634faa23251a4d5f2764dc332222c0e60fb3a4aa060a9023b11675da8c53d --latest --title 'ZzzCamera v1.4.0 · 多摄像头自由切换' --notes-file notes.md ZzzCamera-v1.4.0.apk ZzzCamera-v1.4.0.apk.sha256
