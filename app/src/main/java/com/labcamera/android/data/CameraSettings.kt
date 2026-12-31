@@ -36,6 +36,8 @@ data class CameraSettings(
     val edge: Int = 0xff9756ff.toInt(),
     val thickness: Int = 1,
     val selfie: Boolean = false,
+    val cameraId: String = "",
+    val physicalId: String = "",
     val extension: Int = 0,
     val lowLight: Boolean = true
 )
@@ -98,6 +100,8 @@ class SettingsRepository(context: Context) {
             frame = json.optBoolean("frame", fallback.frame),
             edge = json.optInt("edge", fallback.edge),
             thickness = json.optInt("thickness", fallback.thickness),
+            cameraId = json.optString("cameraId", ""),
+            physicalId = json.optString("physicalId", ""),
             selfie = json.optBoolean("selfie", fallback.selfie),
             extension = json.optInt("extension", fallback.extension).coerceIn(0, 2),
             lowLight = json.optBoolean("lowLight", fallback.lowLight),
@@ -123,6 +127,8 @@ class SettingsRepository(context: Context) {
             .put("frame", s.frame)
             .put("edge", s.edge)
             .put("thickness", s.thickness)
+            .put("cameraId", s.cameraId)
+            .put("physicalId", s.physicalId)
             .put("selfie", s.selfie)
             .put("extension", s.extension)
             .put("lowLight", s.lowLight)

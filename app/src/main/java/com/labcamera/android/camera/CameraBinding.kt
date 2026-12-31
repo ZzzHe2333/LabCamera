@@ -38,11 +38,11 @@ internal suspend fun <T> ListenableFuture<T>.awaitResult(executor: Executor): T 
 /** Configure before binding. Try the requested OEM extension, then standard high resolution,
  * then the default CameraX stream configuration if the device rejects larger streams. */
 internal suspend fun bindQualityCamera(context: Context, controller: LifecycleCameraController,
-    preview: PreviewView, owner: LifecycleOwner, front: Boolean, fast: Boolean,
+    preview: PreviewView, owner: LifecycleOwner, lens: LensChoice, fast: Boolean,
     flash: Int, extension: Int): BindingResult {
     val executor = ContextCompat.getMainExecutor(context)
     controller.initializationFuture.awaitResult(executor)
-    val base = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+    val base = lens.selector()
     var note: String? = null
 
     fun detach() {
@@ -66,7 +66,9 @@ internal suspend fun bindQualityCamera(context: Context, controller: LifecycleCa
         controller.bindToLifecycle(owner)
     }
 
-    if (extension != 0) {
+    if (extension != 0 && lens.physicalId.isNotEmpty()) {
+        note = "指定物理镜头时使用标准模式"
+    } else if (extension != 0) {
         val selector = try {
             withTimeoutOrNull(4500L) {
                 val provider = ProcessCameraProvider.getInstance(context).awaitResult(executor)

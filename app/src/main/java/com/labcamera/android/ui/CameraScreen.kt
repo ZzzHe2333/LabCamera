@@ -1,6 +1,13 @@
 package com.labcamera.android.ui
 
 import android.content.Intent
+import com.labcamera.android.camera.LensChoice
+import com.labcamera.android.camera.discoverLenses
+import com.labcamera.android.camera.findLens
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
@@ -119,11 +126,33 @@ fun CameraScreen(
     var cameraError by remember { mutableStateOf<String?>(null) }
     val front = settings.selfie
     val flash = settings.flash
+    val lens = LensChoice(front, settings.cameraId, settings.physicalId)
+    var lenses by remember(permissionGranted) { mutableStateOf(emptyList<LensChoice>()) }
+    LaunchedEffect(permissionGranted) {
+        if (permissionGranted) {
+            try { lenses = discoverLenses(context) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { lenses = emptyList() }
+        }
+    }
+    val selected = lenses.findLens(front, lens.cameraId, lens.physicalId) ?: lens
     var fix by remember { mutableStateOf<Location?>(null) }
     fun update(value: CameraSettings) {
         settings = value
         repository.saveSettings(value)
         error = null
+    }
+    fun chooseLens(choice: LensChoice) {
+        page = ""
+        expanded = false
+        if (choice.front == settings.selfie && choice.cameraId == settings.cameraId &&
+            choice.physicalId == settings.physicalId) return
+        update(settings.copy(selfie = choice.front, cameraId = choice.cameraId,
+            physicalId = choice.physicalId, flash = ImageCapture.FLASH_MODE_OFF))
+    }
+    fun fallbackLens() {
+        chooseLens(LensChoice(front))
+        error = "所选镜头无法启动，已恢复自动选择"
     }
     val permission = android.Manifest.permission.ACCESS_COARSE_LOCATION
     var allowed by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, permission) == 0) }
@@ -152,10 +181,10 @@ fun CameraScreen(
 
     // The controller owns CameraX use cases and handles preview tap focus, pinch
     // zoom, viewport cropping, lifecycle release, and sensor rotation.
-    val controller = remember(permissionGranted) {
+    val controller = remember(permissionGranted, lens) {
         if (permissionGranted) LifecycleCameraController(context.applicationContext) else null
     }
-    val preview = remember(permissionGranted) {
+    val preview = remember(permissionGranted, lens) {
         if (permissionGranted) PreviewView(context).apply {
             // Keep the transformed camera texture inside the current viewport.
             clipChildren = true
@@ -180,14 +209,15 @@ fun CameraScreen(
             val job = bindingScope.launch {
                 try {
                     val result = bindQualityCamera(context, controller, preview, lifecycleOwner,
-                        front, settings.fast, flash, settings.extension)
+                        lens, settings.fast, flash, settings.extension)
                     activeExtension = result.extensionActive
                     bindingNote = result.message
                     initialized = true
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (e: Exception) {
-                    cameraError = "相机无法启动：${e.cause?.message ?: e.message}"
+                    if (!lens.automatic) fallbackLens()
+                    else cameraError = "相机无法启动：${e.cause?.message ?: e.message}"
                 }
             }
             onDispose {
@@ -209,6 +239,16 @@ fun CameraScreen(
         }
     }
     val stream = preview?.previewStreamState?.observeAsState(PreviewView.StreamState.IDLE)?.value
+    // Binding can succeed even if the vendor never delivers a preview frame.
+    LaunchedEffect(controller, initialized, stream, lifecycleOwner, state is CaptureState.Saving) {
+        if (initialized && !lens.automatic && stream != PreviewView.StreamState.STREAMING &&
+            state !is CaptureState.Saving) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                delay(8000)
+                if (preview?.previewStreamState?.value != PreviewView.StreamState.STREAMING) fallbackLens()
+            }
+        }
+    }
     val zoom = controller?.zoomState?.observeAsState()?.value
     val busy = state is CaptureState.Saving
     val ready = initialized && stream == PreviewView.StreamState.STREAMING && cameraError == null
@@ -244,7 +284,7 @@ fun CameraScreen(
         val desired = if (front) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
         try {
             if (!controller.hasCamera(desired)) { error = "此设备没有可用的另一侧摄像头"; return }
-            update(settings.copy(selfie=!front, flash=ImageCapture.FLASH_MODE_OFF))
+            chooseLens(LensChoice(!front))
         } catch (e: Exception) { error = "切换失败" }
     }
     fun cycleRatio() {
@@ -353,7 +393,7 @@ fun CameraScreen(
             val height = width / aspect
             Box(Modifier.size(width, height).clipToBounds().background(Color.Black)) {
                 if (preview != null) {
-                    AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize().clipToBounds())
+                    key(preview) { AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize().clipToBounds()) }
                     var now by remember { mutableStateOf(Instant.now()) }
                     LaunchedEffect(settings.date) {
                         if (settings.date) while (true) { now = Instant.now(); delay(1000) }
@@ -393,6 +433,16 @@ fun CameraScreen(
     @Composable
     fun Controls() {
         Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+            if (lenses.isNotEmpty()) {
+                TextButton(onClick = { expanded = false; page = "镜头" },
+                    enabled = !busy && tuning?.pending != true,
+                    modifier = Modifier.align(Alignment.CenterStart).fillMaxWidth(.32f),
+                    contentPadding = PaddingValues(horizontal = 2.dp)) {
+                    Text(selected.shortName, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false), color = if (selected.automatic) Muted else Gold)
+                    Icon(Icons.Default.KeyboardArrowDown, "选择摄像头", Modifier.size(16.dp))
+                }
+            }
             TextButton(enabled = ready && tuning?.focusLocked != true && tuning?.pending != true,
                 colors = ButtonDefaults.textButtonColors(containerColor = Panel),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
@@ -495,6 +545,31 @@ fun CameraScreen(
         }, confirmButton = { TextButton(onClick = { showHistory = false }) { Text("关闭") } })
     when(page) {
         "" -> Unit
+        "镜头" -> AlertDialog(onDismissRequest = { page = "" },
+            title = { Text("选择摄像头") }, text = {
+                Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+                    for ((isFront, group) in lenses.groupBy { it.front }) {
+                        SectionTitle(if (isFront) "前置" else "后置")
+                        for (item in group) {
+                            val checked = item == selected
+                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .background(if (checked) Gold.copy(.10f) else Color.Transparent)
+                                .selectable(checked, enabled = !busy, role = Role.RadioButton,
+                                    onClick = { chooseLens(item) }).padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                RadioButton(checked, onClick = null)
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(item.label, color = if (checked) Gold else Color.White)
+                                    Text(item.details, style = MaterialTheme.typography.bodySmall, color = Muted)
+                                }
+                            }
+                        }
+                    }
+                    Text("仅列出系统开放的前后摄像头。等效焦距为估算值，指定物理镜头时暂停厂商增强。",
+                        Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = Muted)
+                }
+            }, confirmButton = { TextButton(onClick = { page = "" }) { Text("关闭") } })
         "更新" -> UpdateDialog { page="设置" }
         "上传" -> Upload { page="" }
         "专业" -> ProfessionalDialog(settings, tuning, ready, activeExtension, bindingNote,
