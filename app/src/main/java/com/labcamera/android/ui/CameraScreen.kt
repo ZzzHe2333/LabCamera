@@ -367,6 +367,7 @@ fun CameraScreen(
                                         2 -> update(settings.copy(geo = !settings.geo))
                                         3 -> update(settings.copy(fast = !settings.fast))
                                         4 -> update(settings.copy(grid = !settings.grid))
+                                        7 -> { expanded = false; page = "确认上传" }
                                         else -> detail()
                                     }
                                 }).padding(vertical = 10.dp),
@@ -571,6 +572,7 @@ fun CameraScreen(
                 }
             }, confirmButton = { TextButton(onClick = { page = "" }) { Text("关闭") } })
         "更新" -> UpdateDialog { page="设置" }
+        "确认上传" -> ConfirmUpload(settings = { page = "上传" }, close = { page = "" })
         "上传" -> Upload { page="" }
         "专业" -> ProfessionalDialog(settings, tuning, ready, activeExtension, bindingNote,
             onChange = ::update, close = { page="" })

@@ -2,6 +2,14 @@ package com.labcamera.android.ui
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.findViewTreeViewModelStoreOwner
 import android.util.Base64
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -92,40 +100,117 @@ fun Upload(close: () -> Unit) {
     val prefs = remember { context.getSharedPreferences("upload",0) }
     val labels = listOf("WebDAV HTTPS 目录","用户名","密码","企业微信机器人 Key 或链接")
     val fields = remember { labels.indices.map { prefs.getString("field$it","").orEmpty() }.toMutableStateList() }
-    val name = prefs.getString("name","").orEmpty()
-    val scope = rememberCoroutineScope()
-    var busy by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf("") }
-    fun save() {
-        val edit = prefs.edit()
-        fields.forEachIndexed { i,v -> edit.putString("field$i",v) }
-        edit.apply()
-    }
-    fun upload(robot: Boolean) {
-        val data = fields.toList()
-        val uri = Uri.parse(prefs.getString("uri","").orEmpty())
-        busy = true
-        result = "上传中…"
-        scope.launch {
-            result = withContext(Dispatchers.IO) {
-                runCatching { send(context,uri,name,data,robot) }.getOrDefault("失败，请检查照片、地址及网络")
+    AlertDialog(onDismissRequest = close, title = { Text("上传设置") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            labels.forEachIndexed { i, label ->
+                if (i == 0) SectionTitle("WebDAV · 原图")
+                if (i == 3) SectionTitle("企业微信 · 压缩副本")
+                OutlinedTextField(fields[i], { fields[i] = it }, modifier = Modifier.fillMaxWidth(),
+                    singleLine = true, label = { Text(label) },
+                    visualTransformation = if (i >= 2) PasswordVisualTransformation() else VisualTransformation.None)
             }
-            busy = false
+            Text("清空目录或机器人 Key 可停用对应渠道。", style = MaterialTheme.typography.bodySmall)
+        }
+    }, confirmButton = {
+        Button(onClick = {
+            val edit = prefs.edit()
+            fields.forEachIndexed { i, v -> edit.putString("field$i", v) }
+            edit.apply()
+            close()
+        }) { Text("保存") }
+    }, dismissButton = { TextButton(onClick = close) { Text("取消") } })
+}
+
+private val channelNames = mapOf("dav" to "WebDAV", "robot" to "企业微信")
+
+class UploadTask : ViewModel() {
+    var busy by mutableStateOf(false)
+        private set
+    var results by mutableStateOf(listOf<String>())
+        private set
+
+    fun reset() { if (!busy) results = emptyList() }
+
+    fun start(context: Context, uri: Uri, name: String, data: List<String>, targets: Set<String>) {
+        if (busy || results.isNotEmpty() || targets.isEmpty()) return
+        busy = true
+        viewModelScope.launch {
+            try {
+                for (target in targets) {
+                    val message = withContext(Dispatchers.IO) {
+                        try { send(context, uri, name, data, target == "robot") }
+                        catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { "上传失败，请检查照片、配置和网络" }
+                    }
+                    results = results + "${channelNames[target]} · $message"
+                }
+            } finally { busy = false }
         }
     }
-    AlertDialog(onDismissRequest = { if (!busy) close() }, title = { Text("上传最近拍摄") }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text(name.ifEmpty { "请先拍摄照片" })
-            Text("WebDAV 发送原图，可能含位置。企业微信发送最长边 1920 像素的压缩副本。")
-            labels.forEachIndexed { i,label ->
-                OutlinedTextField(fields[i],{fields[i]=it},enabled=!busy,singleLine=true,label={Text(label)},
-                    visualTransformation=if(i>=2) PasswordVisualTransformation() else VisualTransformation.None)
-                if (i>=2) TextButton(onClick={upload(i==3)},enabled=!busy && name.isNotEmpty()) {
-                    Text(if(i==2) "发送到 WebDAV" else "发送到企业微信群")
+}
+
+@Composable
+fun ConfirmUpload(settings: () -> Unit, close: () -> Unit) {
+    val context = LocalContext.current
+    val owner = androidx.compose.ui.platform.LocalView.current.findViewTreeViewModelStoreOwner()
+    val task = remember(owner) { ViewModelProvider(checkNotNull(owner))[UploadTask::class.java] }
+    val prefs = remember { context.getSharedPreferences("upload", 0) }
+    val data = remember { List(4) { prefs.getString("field$it", "").orEmpty() } }
+    val name = remember { prefs.getString("name", "").orEmpty() }
+    val uri = remember { prefs.getString("uri", "").orEmpty() }
+    val available = uploadChannels(data[0], data[3])
+    var selected by remember { mutableStateOf(initialSelection(available, prefs.getStringSet("channels", null))) }
+    val busy = task.busy
+    val finished = !busy && task.results.isNotEmpty()
+    val hasPhoto = name.isNotBlank() && uri.isNotBlank()
+    fun dismiss() {
+        if (!task.busy) { task.reset(); close() }
+    }
+    AlertDialog(onDismissRequest = { dismiss() }, title = {
+        Text(when {
+            busy -> "正在上传…"
+            finished -> "上传结果"
+            available.isEmpty() -> "尚未配置上传渠道"
+            !hasPhoto -> "请先拍摄照片"
+            else -> "是否上传最近拍摄的照片？"
+        })
+    }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (hasPhoto) Text(name)
+            if (available.isEmpty()) Text("长按「上传」可设置 WebDAV 或企业微信。")
+            if (!busy && !finished && hasPhoto) {
+                for (key in available) {
+                    val checked = key in selected
+                    val multiple = available.size > 1
+                    Row(Modifier.fillMaxWidth().then(if (multiple) Modifier.toggleable(
+                        value = checked, role = Role.Checkbox, onValueChange = {
+                            selected = if (it) selected + key else selected - key
+                        }) else Modifier).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (multiple) {
+                            Checkbox(checked, onCheckedChange = null)
+                            Spacer(Modifier.width(12.dp))
+                        }
+                        Column {
+                            Text(channelNames.getValue(key), style = MaterialTheme.typography.titleSmall)
+                            Text(if (key == "dav") "原图，可能包含位置信息" else "压缩副本，最长边 1920 像素",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                 }
             }
-            Text(result)
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            task.results.forEach { Text(it) }
         }
-    },confirmButton={ TextButton(onClick={save();close()},enabled=!busy){Text("保存配置")} },
-        dismissButton={ TextButton(onClick=close,enabled=!busy){Text("关闭")} })
+    }, confirmButton = {
+        when {
+            finished -> Button(onClick = { dismiss() }) { Text("完成") }
+            available.isEmpty() -> Button(onClick = settings) { Text("去设置") }
+            hasPhoto -> Button(enabled = !busy && selected.isNotEmpty(), onClick = {
+                prefs.edit().putStringSet("channels", selected.toSet()).apply()
+                task.start(context.applicationContext, Uri.parse(uri), name, data, selected)
+            }) { Text("确认上传") }
+        }
+    }, dismissButton = {
+        if (!finished && !busy) TextButton(onClick = { dismiss() }) { Text(if (hasPhoto) "取消" else "关闭") }
+    })
 }
