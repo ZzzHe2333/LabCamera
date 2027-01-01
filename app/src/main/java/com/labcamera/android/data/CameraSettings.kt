@@ -80,26 +80,28 @@ class SettingsRepository(context: Context) {
     fun settings(name: String = ""): CameraSettings {
         val fallback = legacy()
         val key = if (name.isEmpty()) "current" else "preset.$name"
-        val json = org.json.JSONObject(prefs.getString(key, "{}") ?: "{}")
+        val json = runCatching { org.json.JSONObject(prefs.getString(key, "{}") ?: "{}") }
+            .getOrElse { return fallback }
         return CameraSettings(
             corner = enumValue(json.optString("corner"), fallback.corner),
-            fontPercent = json.optDouble("fontPercent", fallback.fontPercent.toDouble()).toFloat(),
+            fontPercent = json.optDouble("fontPercent", fallback.fontPercent.toDouble()).toFloat()
+                .takeIf { it.isFinite() }?.coerceIn(2f, 8f) ?: fallback.fontPercent,
             background = json.optBoolean("background", fallback.background),
-            opacity = json.optInt("opacity", fallback.opacity),
+            opacity = json.optInt("opacity", fallback.opacity).coerceIn(0, 100),
             date = json.optBoolean("date", fallback.date),
             pattern = enumValue(json.optString("pattern"), fallback.pattern),
-            quality = json.optInt("quality", fallback.quality),
+            quality = json.optInt("quality", fallback.quality).coerceIn(80, 100),
             grid = json.optBoolean("grid", fallback.grid),
             fast = json.optBoolean("fast", fallback.fast),
             geo = json.optBoolean("geo", fallback.geo),
-            flash = json.optInt("flash", fallback.flash),
-            ratio = json.optInt("ratio", fallback.ratio),
+            flash = json.optInt("flash", fallback.flash).coerceIn(0, 2),
+            ratio = json.optInt("ratio", fallback.ratio).coerceIn(0, 2),
             mark = json.optBoolean("mark", fallback.mark),
             ink = json.optInt("ink", fallback.ink),
             paper = json.optInt("paper", fallback.paper),
             frame = json.optBoolean("frame", fallback.frame),
             edge = json.optInt("edge", fallback.edge),
-            thickness = json.optInt("thickness", fallback.thickness),
+            thickness = json.optInt("thickness", fallback.thickness).coerceIn(1, 20),
             cameraId = json.optString("cameraId", ""),
             physicalId = json.optString("physicalId", ""),
             selfie = json.optBoolean("selfie", fallback.selfie),

@@ -62,8 +62,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         val volume = keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        // Keep consuming repeats of an accepted shutter key while saving disables the shutter.
+        if (keyCode in handledVolumeKeys && event.repeatCount > 0) return true
         if (volume && shutter != null && granted) {
-            if (keyCode in handledVolumeKeys) return true
             if (event.repeatCount == 0 && shutter?.invoke() == true) {
                 handledVolumeKeys.add(keyCode)
                 return true

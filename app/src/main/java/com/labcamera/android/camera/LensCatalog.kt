@@ -18,12 +18,12 @@ internal suspend fun discoverLenses(context: Context): List<LensChoice> {
         runCatching { Camera2CameraInfo.from(info).cameraId }.getOrNull()
     }.distinct()
     return withContext(Dispatchers.IO) {
-        val manager = context.getSystemService(CameraManager::class.java)
+        val manager = context.getSystemService(CameraManager::class.java) ?: return@withContext emptyList<LensChoice>()
         fun read(id: String) = runCatching { manager.getCameraCharacteristics(id) }.getOrNull()
         val result = mutableListOf<LensChoice>()
         for (id in ids) {
             val info = read(id) ?: continue
-            val front = when (info.get(CameraCharacteristics.LENS_FACING)) {
+            val front = when (runCatching { info.get(CameraCharacteristics.LENS_FACING) }.getOrNull()) {
                 CameraCharacteristics.LENS_FACING_FRONT -> true
                 CameraCharacteristics.LENS_FACING_BACK -> false
                 else -> continue
@@ -31,9 +31,9 @@ internal suspend fun discoverLenses(context: Context): List<LensChoice> {
             if (result.none { it.front == front }) result.add(LensChoice(front))
             val children = runCatching { info.physicalCameraIds.sorted() }.getOrDefault(emptyList())
             fun addLens(physical: String, metadata: CameraCharacteristics?) {
-                val focal = metadata?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                val focal = runCatching { metadata?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS) }.getOrNull()
                     ?.firstOrNull { it.isFinite() && it > 0f }
-                val sensor = metadata?.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+                val sensor = runCatching { metadata?.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) }.getOrNull()
                 val eq = if (focal != null && sensor != null) equivalentMm(focal, sensor.width, sensor.height) else null
                 result.add(LensChoice(front, id, physical, focal, eq))
             }

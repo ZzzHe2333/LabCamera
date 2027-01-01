@@ -151,7 +151,10 @@ fun CameraScreen(
             physicalId = choice.physicalId, flash = ImageCapture.FLASH_MODE_OFF))
     }
     fun fallbackLens() {
-        chooseLens(LensChoice(front))
+        // A background recovery must not dismiss an unrelated upload, editor or update.
+        if (settings.selfie != front || settings.cameraId != lens.cameraId ||
+            settings.physicalId != lens.physicalId) return
+        update(settings.copy(cameraId = "", physicalId = "", flash = ImageCapture.FLASH_MODE_OFF))
         error = "所选镜头无法启动，已恢复自动选择"
     }
     val permission = android.Manifest.permission.ACCESS_COARSE_LOCATION
@@ -172,13 +175,6 @@ fun CameraScreen(
     }
     if (settings.geo && allowed) TrackLocation { fix = it }
     val state by capture.state.collectAsStateWithLifecycle()
-    LaunchedEffect(state) {
-        (state as? CaptureState.Saved)?.photo?.let {
-            context.getSharedPreferences("upload",0).edit().putString("uri",it.uri.toString())
-                .putString("name",it.displayName).apply()
-        }
-    }
-
     // The controller owns CameraX use cases and handles preview tap focus, pinch
     // zoom, viewport cropping, lifecycle release, and sensor rotation.
     val controller = remember(permissionGranted, lens) {
@@ -230,7 +226,7 @@ fun CameraScreen(
             onDispose { }
         }
     }
-    LaunchedEffect(initialized, flash, front) {
+    LaunchedEffect(controller, initialized, flash, front) {
         if (initialized && controller != null) {
             if (flash != ImageCapture.FLASH_MODE_OFF && controller.cameraInfo?.hasFlashUnit() != true) {
                 update(settings.copy(flash=ImageCapture.FLASH_MODE_OFF))
@@ -238,7 +234,9 @@ fun CameraScreen(
             } else controller.imageCaptureFlashMode = flash
         }
     }
-    val stream = preview?.previewStreamState?.observeAsState(PreviewView.StreamState.IDLE)?.value
+    val stream = key(preview) {
+        preview?.previewStreamState?.observeAsState(PreviewView.StreamState.IDLE)?.value
+    }
     // Binding can succeed even if the vendor never delivers a preview frame.
     LaunchedEffect(controller, initialized, stream, lifecycleOwner, state is CaptureState.Saving) {
         if (initialized && !lens.automatic && stream != PreviewView.StreamState.STREAMING &&
@@ -249,7 +247,7 @@ fun CameraScreen(
             }
         }
     }
-    val zoom = controller?.zoomState?.observeAsState()?.value
+    val zoom = key(controller) { controller?.zoomState?.observeAsState()?.value }
     val busy = state is CaptureState.Saving
     val ready = initialized && stream == PreviewView.StreamState.STREAMING && cameraError == null
     val tuning = remember(controller, preview, ready, activeExtension, flash, settings.ratio, front, settings.fast, settings.extension) {
@@ -258,9 +256,10 @@ fun CameraScreen(
                 activeExtension, flash == ImageCapture.FLASH_MODE_OFF) }.getOrNull()
         else null
     }
-    DisposableEffect(tuning) {
-        if (settings.lowLight && tuning?.boostSupported == true) tuning.setBoost(true)
-        onDispose { tuning?.close() }
+    DisposableEffect(tuning) { onDispose { tuning?.close() } }
+    LaunchedEffect(tuning, settings.lowLight) {
+        if (tuning?.boostSupported == true && tuning.boostEnabled != settings.lowLight)
+            tuning.setBoost(settings.lowLight)
     }
     LaunchedEffect(tuning, tuning?.pending, tuning?.focusLocked) { tuning?.restoreGesturesIfNeeded() }
     val validId = FileNameGenerator.validId(id)
@@ -367,7 +366,7 @@ fun CameraScreen(
                                         2 -> update(settings.copy(geo = !settings.geo))
                                         3 -> update(settings.copy(fast = !settings.fast))
                                         4 -> update(settings.copy(grid = !settings.grid))
-                                        7 -> { expanded = false; page = "确认上传" }
+                                        names.indexOf("上传") -> { expanded = false; page = "确认上传" }
                                         else -> detail()
                                     }
                                 }).padding(vertical = 10.dp),
@@ -572,13 +571,14 @@ fun CameraScreen(
                 }
             }, confirmButton = { TextButton(onClick = { page = "" }) { Text("关闭") } })
         "更新" -> UpdateDialog { page="设置" }
-        "确认上传" -> ConfirmUpload(settings = { page = "上传" }, close = { page = "" })
+        "确认上传" -> ConfirmUpload(captureFailed = state is CaptureState.Failed, settings = { page = "上传" }, close = { page = "" })
         "上传" -> Upload { page="" }
         "专业" -> ProfessionalDialog(settings, tuning, ready, activeExtension, bindingNote,
             onChange = ::update, close = { page="" })
         "预设" -> Presets(repository,settings,{update(it);page=""}) {page=""}
         else -> SettingsDialog(page,{page=it},settings,{page=""}) {
-            update(it)
+            // Keep the live lens if automatic recovery happened while settings were open.
+            update(it.copy(selfie = settings.selfie, cameraId = settings.cameraId, physicalId = settings.physicalId))
             page=""
         }
     }

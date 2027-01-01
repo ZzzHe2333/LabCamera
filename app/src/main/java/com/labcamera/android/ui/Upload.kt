@@ -2,6 +2,9 @@ package com.labcamera.android.ui
 
 import android.content.Context
 import android.net.Uri
+import android.content.SharedPreferences
+import android.provider.OpenableColumns
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.Role
@@ -50,14 +53,10 @@ private fun chatCopy(context: Context, photo: Uri): ByteArray {
 private fun send(context: Context, photo: Uri, name: String, fields: List<String>, robot: Boolean): String {
     val (folder, user, password, hook) = fields
     val url = if (robot) {
-        val key = hook.trim().removePrefix("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=")
-        if (!key.matches(Regex("[A-Za-z0-9_-]+"))) return "请检查机器人 Key 或链接"
-        URL("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=$key")
+        URL(robotEndpoint(hook) ?: return "请检查机器人 Key 或链接")
     } else {
-        val base = URL(folder.trim().trimEnd('/') + "/")
-        if (base.protocol != "https" || base.userInfo != null || base.query != null || base.ref != null)
-            return "请输入 HTTPS 目录地址，账号单独填写"
-        URL(base.toString() + Uri.encode(name))
+        val base = davDirectory(folder) ?: return "请检查 WebDAV 目录"
+        URL(base + Uri.encode(name))
     }
     val conn = url.openConnection() as HttpsURLConnection
     try {
@@ -65,26 +64,33 @@ private fun send(context: Context, photo: Uri, name: String, fields: List<String
         conn.connectTimeout = 15000
         conn.readTimeout = 30000
         conn.doOutput = true
-        context.contentResolver.openInputStream(photo)!!.use { input ->
-            if (robot) {
-                val data = chatCopy(context,photo)
-                val md5 = MessageDigest.getInstance("MD5").digest(data).joinToString("") { "%02x".format(it) }
-                val image = JSONObject().put("base64", Base64.encodeToString(data, Base64.NO_WRAP)).put("md5",md5)
-                conn.requestMethod = "POST"
-                conn.setRequestProperty("Content-Type","application/json")
-                conn.outputStream.use { it.write(JSONObject().put("msgtype","image").put("image",image).toString().toByteArray()) }
-            } else {
-                conn.requestMethod = "PUT"
-                conn.setRequestProperty("Content-Type","image/jpeg")
-                conn.setRequestProperty("If-None-Match","*")
-                if (user.isNotEmpty()) conn.setRequestProperty("Authorization","Basic " +
-                    Base64.encodeToString("$user:$password".toByteArray(), Base64.NO_WRAP))
-                context.contentResolver.openAssetFileDescriptor(photo,"r")?.use {
-                    if (it.length >= 0) conn.setFixedLengthStreamingMode(it.length)
+        if (robot) {
+            val data = chatCopy(context, photo)
+            val md5 = MessageDigest.getInstance("MD5").digest(data).joinToString("") { "%02x".format(it) }
+            val image = JSONObject().put("base64", Base64.encodeToString(data, Base64.NO_WRAP)).put("md5", md5)
+            val body = JSONObject().put("msgtype", "image").put("image", image).toString().toByteArray()
+            conn.requestMethod = "POST"
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setFixedLengthStreamingMode(body.size)
+            conn.outputStream.use { it.write(body) }
+        } else {
+            conn.requestMethod = "PUT"
+            conn.setRequestProperty("Content-Type", "image/jpeg")
+            conn.setRequestProperty("If-None-Match", "*")
+            if (user.isNotEmpty()) conn.setRequestProperty("Authorization", "Basic " +
+                Base64.encodeToString("$user:$password".toByteArray(), Base64.NO_WRAP))
+            val descriptor = context.contentResolver.openAssetFileDescriptor(photo, "r")
+                ?: return "照片不可读，请重新拍摄"
+            descriptor.use { file ->
+                if (file.length == 0L) return "照片为空，请重新拍摄"
+                if (file.length > 0) conn.setFixedLengthStreamingMode(file.length)
+                else conn.setChunkedStreamingMode(65536)
+                file.createInputStream().use { input ->
+                    conn.outputStream.use { input.copyTo(it) }
                 }
-                conn.outputStream.use { input.copyTo(it) }
             }
         }
+        if (!robot && conn.responseCode == 412) return "同名文件已存在，未覆盖"
         if (conn.responseCode !in 200..299) return "上传失败 HTTP ${conn.responseCode}"
         if (robot) {
             val code = JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).getInt("errcode")
@@ -94,12 +100,29 @@ private fun send(context: Context, photo: Uri, name: String, fields: List<String
     } finally { conn.disconnect() }
 }
 
+private fun SharedPreferences.fields() = List(4) { getString("field$it", "").orEmpty() }
+
+private fun SharedPreferences.latestPhoto() = UploadSource(
+    getString("uri", "").orEmpty(), getString("name", "").orEmpty(), getLong("bytes", -1L)
+)
+
+private fun isCurrentPhoto(context: Context, source: UploadSource): Boolean = runCatching {
+    val uri = Uri.parse(source.uri)
+    if (uri.scheme != "content" || uri.authority != "media" ||
+        source != context.getSharedPreferences("upload", 0).latestPhoto()) return false
+    val projection = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+    context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+        cursor.moveToFirst() && source.matches(cursor.getString(0), cursor.getLong(1))
+    } == true
+}.getOrDefault(false)
+
 @Composable
 fun Upload(close: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("upload",0) }
     val labels = listOf("WebDAV HTTPS 目录","用户名","密码","企业微信机器人 Key 或链接")
-    val fields = remember { labels.indices.map { prefs.getString("field$it","").orEmpty() }.toMutableStateList() }
+    val fields = remember { prefs.fields().toMutableStateList() }
+    val problem = invalidDestination(fields[0], fields[3])
     AlertDialog(onDismissRequest = close, title = { Text("上传设置") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             labels.forEachIndexed { i, label ->
@@ -109,11 +132,13 @@ fun Upload(close: () -> Unit) {
                     singleLine = true, label = { Text(label) },
                     visualTransformation = if (i >= 2) PasswordVisualTransformation() else VisualTransformation.None)
             }
+            if (problem != null) Text(problem, color = MaterialTheme.colorScheme.error)
             Text("清空目录或机器人 Key 可停用对应渠道。", style = MaterialTheme.typography.bodySmall)
         }
     }, confirmButton = {
-        Button(onClick = {
-            val edit = prefs.edit()
+        Button(enabled = problem == null, onClick = {
+            val remembered = retainedSelection(prefs.getStringSet("channels", null), prefs.fields(), fields)
+            val edit = prefs.edit().putStringSet("channels", remembered)
             fields.forEachIndexed { i, v -> edit.putString("field$i", v) }
             edit.apply()
             close()
@@ -131,17 +156,28 @@ class UploadTask : ViewModel() {
 
     fun reset() { if (!busy) results = emptyList() }
 
-    fun start(context: Context, uri: Uri, name: String, data: List<String>, targets: Set<String>) {
+    internal fun start(context: Context, source: UploadSource, data: List<String>, targets: Set<String>) {
         if (busy || results.isNotEmpty() || targets.isEmpty()) return
+        val prefs = context.getSharedPreferences("upload", 0)
+        if (prefs.fields() != data || !uploadChannels(data[0], data[3]).containsAll(targets)) {
+            results = listOf("上传设置已改变，请关闭后重新确认")
+            return
+        }
         busy = true
+        val confirmed = targets.toSet()
         viewModelScope.launch {
             try {
-                for (target in targets) {
-                    val message = withContext(Dispatchers.IO) {
-                        try { send(context, uri, name, data, target == "robot") }
-                        catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { "上传失败，请检查照片、配置和网络" }
+                if (!withContext(Dispatchers.IO) { isCurrentPhoto(context, source) }) {
+                    results = listOf("照片已删除、更名或不再可读，未上传。请重新拍摄。")
+                    return@launch
+                }
+                prefs.edit().putStringSet("channels", confirmed).apply()
+                deliverUploads(confirmed, sendOne = { target ->
+                    withContext(Dispatchers.IO) {
+                        if (!isCurrentPhoto(context, source)) "照片已变化，未上传"
+                        else send(context, Uri.parse(source.uri), source.name, data, target == "robot")
                     }
+                }) { target, message ->
                     results = results + "${channelNames[target]} · $message"
                 }
             } finally { busy = false }
@@ -150,19 +186,22 @@ class UploadTask : ViewModel() {
 }
 
 @Composable
-fun ConfirmUpload(settings: () -> Unit, close: () -> Unit) {
+fun ConfirmUpload(captureFailed: Boolean, settings: () -> Unit, close: () -> Unit) {
     val context = LocalContext.current
     val owner = androidx.compose.ui.platform.LocalView.current.findViewTreeViewModelStoreOwner()
     val task = remember(owner) { ViewModelProvider(checkNotNull(owner))[UploadTask::class.java] }
     val prefs = remember { context.getSharedPreferences("upload", 0) }
-    val data = remember { List(4) { prefs.getString("field$it", "").orEmpty() } }
-    val name = remember { prefs.getString("name", "").orEmpty() }
-    val uri = remember { prefs.getString("uri", "").orEmpty() }
+    val data = remember { prefs.fields() }
+    val source = remember { prefs.latestPhoto() }
+    val problem = invalidDestination(data[0], data[3])
     val available = uploadChannels(data[0], data[3])
-    var selected by remember { mutableStateOf(initialSelection(available, prefs.getStringSet("channels", null))) }
+    var choices by rememberSaveable {
+        mutableStateOf(ArrayList(initialSelection(available, prefs.getStringSet("channels", null))))
+    }
+    val selected = available.intersect(choices.toSet())
     val busy = task.busy
     val finished = !busy && task.results.isNotEmpty()
-    val hasPhoto = name.isNotBlank() && uri.isNotBlank()
+    val hasPhoto = !captureFailed && source.name.isNotBlank() && source.uri.isNotBlank()
     fun dismiss() {
         if (!task.busy) { task.reset(); close() }
     }
@@ -170,13 +209,15 @@ fun ConfirmUpload(settings: () -> Unit, close: () -> Unit) {
         Text(when {
             busy -> "正在上传…"
             finished -> "上传结果"
-            available.isEmpty() -> "尚未配置上传渠道"
+            available.isEmpty() -> if (problem != null) "请检查上传设置" else "尚未配置上传渠道"
+            captureFailed -> "最近一次拍摄未保存，请重新拍摄"
             !hasPhoto -> "请先拍摄照片"
             else -> "是否上传最近拍摄的照片？"
         })
     }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (hasPhoto) Text(name)
+            if (hasPhoto) Text(source.name)
+            if (problem != null && !busy && !finished) Text(problem, color = MaterialTheme.colorScheme.error)
             if (available.isEmpty()) Text("长按「上传」可设置 WebDAV 或企业微信。")
             if (!busy && !finished && hasPhoto) {
                 for (key in available) {
@@ -184,7 +225,7 @@ fun ConfirmUpload(settings: () -> Unit, close: () -> Unit) {
                     val multiple = available.size > 1
                     Row(Modifier.fillMaxWidth().then(if (multiple) Modifier.toggleable(
                         value = checked, role = Role.Checkbox, onValueChange = {
-                            selected = if (it) selected + key else selected - key
+                            choices = ArrayList(if (it) selected + key else selected - key)
                         }) else Modifier).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (multiple) {
                             Checkbox(checked, onCheckedChange = null)
@@ -206,8 +247,7 @@ fun ConfirmUpload(settings: () -> Unit, close: () -> Unit) {
             finished -> Button(onClick = { dismiss() }) { Text("完成") }
             available.isEmpty() -> Button(onClick = settings) { Text("去设置") }
             hasPhoto -> Button(enabled = !busy && selected.isNotEmpty(), onClick = {
-                prefs.edit().putStringSet("channels", selected.toSet()).apply()
-                task.start(context.applicationContext, Uri.parse(uri), name, data, selected)
+                task.start(context.applicationContext, source, data, selected)
             }) { Text("确认上传") }
         }
     }, dismissButton = {
