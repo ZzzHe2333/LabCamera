@@ -21,13 +21,18 @@ import java.util.Locale
 data class ProcessedPhoto(val width: Int, val height: Int, val downsampled: Boolean)
 
 object PhotoProcessor {
-    fun process(input: File, output: File, id: String, settings: CameraSettings, time: Instant, location: android.location.Location?): ProcessedPhoto {
+    fun process(input: File, output: File, id: String, settings: CameraSettings, time: Instant,
+        location: android.location.Location?, rotationCorrection: Int): ProcessedPhoto {
         val exif = ExifInterface(input.absolutePath)
         val orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(input.absolutePath, bounds)
         check(bounds.outWidth > 0 && bounds.outHeight > 0) { "无法读取原始照片" }
-        val normal = orientation == ExifInterface.ORIENTATION_NORMAL || orientation == ExifInterface.ORIENTATION_UNDEFINED
+        val correction = settings.orientation.outputRotation(bounds.outWidth, bounds.outHeight,
+            orientation in ExifInterface.ORIENTATION_TRANSPOSE..ExifInterface.ORIENTATION_ROTATE_270,
+            rotationCorrection)
+        val normal = correction == 0 && (orientation == ExifInterface.ORIENTATION_NORMAL ||
+            orientation == ExifInterface.ORIENTATION_UNDEFINED)
         // An undecorated, uncropped quality-mode JPEG can retain its original compressed pixels.
         // Do not copy an image carrying an existing location; the normal pipeline strips old metadata.
         if (normal && canKeepJpeg(bounds.outWidth, bounds.outHeight, settings.ratio,
@@ -44,7 +49,7 @@ object PhotoProcessor {
         var sample = initialSample(bounds.outWidth, bounds.outHeight, available, needsTransform)
         while (true) {
             try {
-                return render(input, output, exif, orientation, sample, id, settings, time, location)
+                return render(input, output, exif, orientation, correction, sample, id, settings, time, location)
             } catch (oom: OutOfMemoryError) {
                 // Retry with a smaller bitmap only on memory pressure; never silently lower JPEG quality.
                 if (sample >= 16) throw oom
@@ -53,7 +58,7 @@ object PhotoProcessor {
         }
     }
 
-    private fun render(input: File, output: File, exif: ExifInterface, orientation: Int, sample: Int,
+    private fun render(input: File, output: File, exif: ExifInterface, orientation: Int, correction: Int, sample: Int,
         id: String, settings: CameraSettings, time: Instant, location: android.location.Location?): ProcessedPhoto {
         val decoded = BitmapFactory.decodeFile(input.absolutePath, BitmapFactory.Options().apply {
             inSampleSize = sample
@@ -64,6 +69,7 @@ object PhotoProcessor {
         var upright: Bitmap? = null
         try {
             val matrix = orientationMatrix(orientation)
+            if (correction != 0) matrix.postRotate(correction.toFloat())
             val mapped = RectF(0f, 0f, decoded.width.toFloat(), decoded.height.toFloat())
             matrix.mapRect(mapped)
             val (w, h) = cropSize(mapped.width().toInt(), mapped.height().toInt(), settings.ratio)

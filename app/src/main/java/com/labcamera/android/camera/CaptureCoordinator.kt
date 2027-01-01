@@ -34,7 +34,8 @@ class CaptureCoordinator(context: Context) {
     private val mutableState = MutableStateFlow<CaptureState>(CaptureState.Idle)
     val state = mutableState.asStateFlow()
 
-    fun capture(controller: LifecycleCameraController, rawId: String, settings: CameraSettings, location: android.location.Location?) {
+    fun capture(controller: LifecycleCameraController, rawId: String, settings: CameraSettings,
+        location: android.location.Location?, rotationCorrection: Int) {
         val id = rawId.trim()
         if (!FileNameGenerator.validId(id) || !busy.compareAndSet(false, true)) return
         // Never offer the previous sample when a new exposure fails or is interrupted.
@@ -51,7 +52,8 @@ class CaptureCoordinator(context: Context) {
                         try {
                             val dest = File.createTempFile("lab_marked_", ".jpg", app.cacheDir)
                             processed = dest
-                            val result = PhotoProcessor.process(raw, dest, id, settings, time, if (settings.geo) location else null)
+                            val result = PhotoProcessor.process(raw, dest, id, settings, time,
+                                if (settings.geo) location else null, rotationCorrection)
                             val photo = PhotoStorage(app).save(dest, id, settings, time,
                                 result.width, result.height, result.downsampled)
                             // Publish the pointer before reporting success, even if there is no UI collector.

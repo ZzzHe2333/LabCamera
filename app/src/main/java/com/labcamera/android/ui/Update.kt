@@ -5,75 +5,47 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.labcamera.android.BuildConfig
 import java.io.File
-import java.net.URL
-import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.*
-import org.json.JSONObject
+import kotlinx.coroutines.flow.MutableStateFlow
 
-private const val repo = "ZzzHe2333/LabCamera"
-private data class Release(val tag: String, val url: String, val bytes: Long)
-
-private fun <T> request(url: String, read: (java.io.InputStream) -> T): T {
-    val http = URL(url).openConnection() as HttpsURLConnection
+private suspend fun download(context: Context, release: Release, progress: (Int?) -> Unit): File {
+    val folder = File(context.cacheDir, "updates")
+    if (!folder.isDirectory && !folder.mkdirs()) throw UpdateError("无法创建下载目录，请检查存储空间")
+    // Leave recently opened packages available to the system installer.
+    val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+    folder.listFiles()?.filter { it.name.startsWith("ZzzCamera-") && it.extension == "apk" &&
+        it.lastModified() < cutoff }?.forEach { it.delete() }
+    val file = File.createTempFile("ZzzCamera-", ".apk", folder)
     try {
-        http.connectTimeout = 15000
-        http.readTimeout = 45000
-        http.setRequestProperty("User-Agent","ZzzCamera/" + BuildConfig.VERSION_NAME)
-        check(http.responseCode == 200)
-        return http.inputStream.use(read)
-    } finally { http.disconnect() }
-}
-
-private fun latest(): Release? {
-    val json = request("https://api.github.com/repos/$repo/releases/latest") {
-        JSONObject(it.bufferedReader().readText())
-    }
-    val tag = json.getString("tag_name")
-    if (!newer(tag, BuildConfig.VERSION_NAME) || json.optBoolean("prerelease") || json.optBoolean("draft")) return null
-    val assets = json.getJSONArray("assets")
-    val apps = (0 until assets.length()).map { assets.getJSONObject(it) }
-        .filter { it.getString("name").endsWith(".apk",true) }
-    val apk = apps.singleOrNull() ?: apps.firstOrNull {
-        it.getString("name") == "ZzzCamera-v${tag.removePrefix("v")}.apk"
-    } ?: error("APK")
-    val url = apk.getString("browser_download_url")
-    check(url.startsWith("https://github.com/$repo/releases/download/$tag/"))
-    return Release(tag,url,apk.getLong("size"))
-}
-
-private fun download(context: Context, release: Release): File {
-    val folder = File(context.cacheDir,"updates").apply { mkdirs() }
-    val file = File.createTempFile("ZzzCamera-", ".apk",folder)
-    try {
-        check(release.bytes in 1L..200_000_000L)
-        request(release.url) { input ->
-            file.outputStream().use { output ->
-                val buffer = ByteArray(65536)
-                var total = 0L
-                while (true) {
-                    val n = input.read(buffer)
-                    if (n == -1) break
-                    total += n
-                    check(total <= release.bytes)
-                    output.write(buffer,0,n)
-                }
-                check(total == release.bytes)
-            }
-        }
+        fetchApk(requireNotNull(release.apk), file, progress)
+        currentCoroutineContext().ensureActive()
         val pm = context.packageManager
         val flags = PackageManager.GET_SIGNING_CERTIFICATES
         val installed = pm.getPackageInfo(context.packageName, flags)
-        val apk = checkNotNull(pm.getPackageArchiveInfo(file.absolutePath,flags))
-        check(apk.packageName == context.packageName && apk.longVersionCode > installed.longVersionCode)
-        check(apk.versionName == release.tag.removePrefix("v"))
-        val signatures = checkNotNull(installed.signingInfo).apkContentsSigners
-        check(signatures.isNotEmpty() && signatures.contentEquals(checkNotNull(apk.signingInfo).apkContentsSigners))
+        val apk = pm.getPackageArchiveInfo(file.absolutePath, flags)
+            ?: throw UpdateError("安装包无法解析，请重新下载")
+        if (apk.packageName != context.packageName) throw UpdateError("安装包与当前应用包名不同")
+        if (apk.longVersionCode <= installed.longVersionCode || apk.versionName != release.version)
+            throw UpdateError("安装包版本不符或未高于已安装版本")
+        val signatures = installed.signingInfo?.apkContentsSigners
+        val candidate = apk.signingInfo?.apkContentsSigners
+        if (signatures.isNullOrEmpty() || candidate.isNullOrEmpty() || !signatures.contentEquals(candidate))
+            throw UpdateError("签名与当前安装版本不同，已阻止安装")
+        currentCoroutineContext().ensureActive()
         return file
     } catch (e: Exception) {
         file.delete()
@@ -85,53 +57,101 @@ private fun download(context: Context, release: Release): File {
 internal fun UpdateDialog(close: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val current = BuildConfig.VERSION_NAME
     var release by remember { mutableStateOf<Release?>(null) }
     var file by remember { mutableStateOf<File?>(null) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
+    val progress = remember { MutableStateFlow<Int?>(null) }
+    val percent by progress.collectAsState()
     fun checkLatest() {
+        if (busy) return
         busy = true
+        release = null
         status = "正在检查 GitHub 正式版…"
         scope.launch {
             try {
-                release = withContext(Dispatchers.IO) { latest() }
-                status = release?.let { "发现 ${it.tag}，下载并验证安装包？" } ?: "暂无更高版本"
-            } catch (_: Exception) { status = "检查失败，请确认网络及正式版 APK 附件" }
-            finally { busy = false }
+                val result = withContext(Dispatchers.IO) { latest() }
+                status = result.message(current) + if (result.fromPage) "\n通过官方发行页查询。" else ""
+                if (newer(result.tag, current) && result.apk != null) release = result
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status = "检查失败。\n${reason(e)}\n请检查网络后重试，或打开 GitHub 发行页。"
+            } finally { busy = false }
         }
     }
+    fun startDownload(next: Release) {
+        if (busy) return
+        busy = true
+        status = "正在下载 ${next.tag} 并核对签名…"
+        scope.launch {
+            try {
+                file = withContext(Dispatchers.IO) { download(context, next) { progress.value = it } }
+                status = "安装包已验证，点击安装。"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status = "下载或验证失败。${reason(e)}。"
+            } finally {
+                progress.value = null
+                busy = false
+            }
+        }
+    }
+
+    fun installVerified() {
+        val local = file
+        if (local == null || !local.isFile) {
+            file = null
+            status = "安装包已被清理，请重新下载。"
+            return
+        }
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, context.packageName + ".updates", local)
+            context.startActivity(Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        }.onFailure { status = "无法启动系统安装器，请检查安装权限或从发行页下载。" }
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (context.packageManager.canRequestPackageInstalls()) installVerified()
+        else status = "尚未允许此来源安装应用，授权后可继续。"
+    }
     LaunchedEffect(Unit) { checkLatest() }
-    AlertDialog(onDismissRequest={if (!busy) close()},title={Text("更新 · v" + BuildConfig.VERSION_NAME)},
-        text={Text(status)},confirmButton={
-            TextButton(enabled=!busy,onClick={
+    AlertDialog(onDismissRequest = close, title = { Text("检查更新") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("当前版本 v$current", color = MaterialTheme.colorScheme.primary)
+                Text(status)
+                if (busy) {
+                    val value = percent
+                    if (value == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    else {
+                        LinearProgressIndicator(progress = { value / 100f }, modifier = Modifier.fillMaxWidth())
+                        Text(if (value == 100) "正在验证安装包…" else "已下载 $value%")
+                    }
+                }
+                TextButton(onClick = {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES)))
+                    }.onFailure { Toast.makeText(context, "没有可用的浏览器", Toast.LENGTH_SHORT).show() }
+                }) { Text("打开 GitHub 发行页") }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = {
                 val next = release
-                val local = file
                 when {
                     next == null -> checkLatest()
-                    local == null -> {
-                        busy = true
-                        status = "正在下载 ${next.tag} 并核对签名…"
-                        scope.launch {
-                            try {
-                                file = withContext(Dispatchers.IO) { download(context,next) }
-                                status = "安装包已验证，点击安装。"
-                            } catch (_: Exception) { status = "下载或验证失败，未安装。请核对网络、版本、包名和签名。" }
-                            finally { busy = false }
-                        }
-                    }
+                    file == null -> startDownload(next)
+                    context.packageManager.canRequestPackageInstalls() -> installVerified()
                     else -> runCatching {
-                        if (!context.packageManager.canRequestPackageInstalls()) {
-                            status = "允许此来源后，请返回再次点击安装。"
-                            context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                Uri.parse("package:" + context.packageName)))
-                        } else {
-                            val uri = FileProvider.getUriForFile(context,context.packageName+".updates",local)
-                            context.startActivity(Intent(Intent.ACTION_VIEW)
-                                .setDataAndType(uri,"application/vnd.android.package-archive")
-                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                        }
-                    }.onFailure { status = "无法启动系统安装器，请检查安装权限" }
+                        status = "请允许此来源安装应用，返回后将打开系统安装器。"
+                        permission.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + context.packageName)))
+                    }.onFailure { status = "请在系统设置中允许 ZzzCamera 安装应用后重试。" }
                 }
-            }) { Text(if (file!=null) "安装" else if (release!=null) "下载" else "检查更新") }
-        },dismissButton={ TextButton(onClick=close,enabled=!busy) {Text("返回")} })
+            }) { Text(if (file != null) "安装" else if (release != null) "下载" else "重新检查") }
+        }, dismissButton = { TextButton(onClick = close) { Text(if (busy) "取消" else "返回") } })
 }

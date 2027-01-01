@@ -1,6 +1,10 @@
 package com.labcamera.android.ui
 
 import android.content.Intent
+import android.content.res.Configuration
+import androidx.camera.view.RotationProvider
+import com.labcamera.android.BuildConfig
+import com.labcamera.android.camera.ShotOrientation
 import com.labcamera.android.camera.LensChoice
 import com.labcamera.android.camera.discoverLenses
 import com.labcamera.android.camera.findLens
@@ -112,12 +116,28 @@ fun CameraScreen(
     onRequestPermission: () -> Unit,
     repository: SettingsRepository,
     capture: CaptureCoordinator,
+    onOrientationChange: (ShotOrientation) -> Unit,
     registerShutter: ((() -> Boolean)?) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var id by rememberSaveable { mutableStateOf(repository.currentId()) }
     var settings by remember { mutableStateOf(repository.settings()) }
+    LaunchedEffect(settings.orientation) { onOrientationChange(settings.orientation) }
+    val displayLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    var deviceRotation by remember { mutableStateOf<Int?>(null) }
+    if (permissionGranted && settings.orientation != ShotOrientation.SENSOR) {
+        // CameraController rotates images with the device even when the Activity is locked.
+        androidx.lifecycle.compose.LifecycleResumeEffect(Unit, lifecycleOwner = lifecycleOwner) {
+            val provider = RotationProvider(context)
+            val listener = RotationProvider.Listener { deviceRotation = it }
+            provider.addListener(ContextCompat.getMainExecutor(context), listener)
+            onPauseOrDispose {
+                provider.removeListener(listener)
+                deviceRotation = null
+            }
+        }
+    }
     var editing by rememberSaveable { mutableStateOf(false) }
     var page by rememberSaveable { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }
@@ -272,7 +292,9 @@ fun CameraScreen(
         val location = fix?.takeIf { allowed && settings.geo &&
             android.os.SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos in 0L..120000000000L }
         if (settings.geo && location == null) android.widget.Toast.makeText(context,"暂无定位，本张不带坐标",android.widget.Toast.LENGTH_SHORT).show()
-        capture.capture(controller, id, settings, location)
+        val correction = settings.orientation.correctionAtShutter(deviceRotation,
+            preview?.display?.rotation ?: android.view.Surface.ROTATION_0, displayLandscape)
+        capture.capture(controller, id, settings, location, correction)
         return true
     }
     SideEffect { registerShutter(if (canShoot) ({ shoot() }) else null) }
@@ -349,6 +371,8 @@ fun CameraScreen(
             .border(1.dp, Color.White.copy(.10f), shape)) {
             val columns = if (maxWidth >= 300.dp * maxOf(1f, LocalDensity.current.fontScale)) 5 else 2
             Column(Modifier.verticalScroll(rememberScrollState()).padding(8.dp)) {
+                OrientationRow(settings.orientation) { update(settings.copy(orientation = it)) }
+                Spacer(Modifier.height(6.dp))
                 names.indices.toList().chunked(columns).forEachIndexed { row, indices ->
                     if (columns == 5 && row == 1) HorizontalDivider(Modifier.padding(8.dp))
                     Row(Modifier.fillMaxWidth()) {
@@ -388,7 +412,12 @@ fun CameraScreen(
     fun Viewfinder(modifier: Modifier) {
         BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
             val r = listOf(4f/3,16f/9,1f)[settings.ratio]
-            val aspect = if (LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) r else 1f/r
+            val horizontal = when (settings.orientation) {
+                ShotOrientation.SENSOR -> displayLandscape
+                ShotOrientation.PORTRAIT -> false
+                ShotOrientation.LANDSCAPE -> true
+            }
+            val aspect = if (horizontal) r else 1f/r
             val width = minOf(maxWidth, maxHeight * aspect)
             val height = width / aspect
             Box(Modifier.size(width, height).clipToBounds().background(Color.Black)) {
@@ -570,7 +599,6 @@ fun CameraScreen(
                         Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = Muted)
                 }
             }, confirmButton = { TextButton(onClick = { page = "" }) { Text("关闭") } })
-        "更新" -> UpdateDialog { page="设置" }
         "确认上传" -> ConfirmUpload(captureFailed = state is CaptureState.Failed, settings = { page = "上传" }, close = { page = "" })
         "上传" -> Upload { page="" }
         "专业" -> ProfessionalDialog(settings, tuning, ready, activeExtension, bindingNote,
@@ -668,32 +696,70 @@ private fun IdDialog(current: String, history: () -> Unit, onDismiss: () -> Unit
 }
 
 @Composable
+private fun OrientationRow(mode: ShotOrientation, change: (ShotOrientation) -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Gold.copy(.09f))
+        .clickable(role = Role.Button, onClickLabel = "切换到${mode.next().label}") { change(mode.next()) }
+        .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text("拍摄方向", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Text(mode.label, color = Gold, style = MaterialTheme.typography.labelLarge)
+        Spacer(Modifier.width(8.dp))
+        Icon(Icons.Default.Refresh, null, Modifier.size(18.dp), tint = Gold)
+    }
+}
+
+@Composable
+private fun AboutDialog(close: () -> Unit) {
+    AlertDialog(onDismissRequest = close, title = { Text("关于 ZzzCamera") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("版本 v${BuildConfig.VERSION_NAME}", color = Muted)
+            Text("本软件永久免费。", style = MaterialTheme.typography.titleMedium, color = Gold)
+            Text("拍照、编号水印、保存照片和版本更新均可免费使用，无需订阅。")
+        }
+    }, confirmButton = { TextButton(onClick = close) { Text("返回设置") } })
+}
+
+@Composable
 private fun SettingsDialog(page: String, navigate: (String)->Unit, current: CameraSettings, onDismiss: () -> Unit, onApply: (CameraSettings) -> Unit) {
     var draft by remember { mutableStateOf(current) }
+    var detail by rememberSaveable { mutableStateOf("") }
+    val scroll = rememberScrollState()
+    when (detail) {
+        "更新" -> { UpdateDialog { detail = "" }; return }
+        "关于" -> { AboutDialog { detail = "" }; return }
+    }
     AlertDialog(onDismissRequest = onDismiss, title = { Text(page) }, text = {
-        Column(Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()),
+        Column(Modifier.heightIn(max = 500.dp).verticalScroll(scroll),
             verticalArrangement = Arrangement.spacedBy(7.dp)) {
             val all = page=="设置"
             if (all) {
-                for (destination in listOf("专业", "上传", "预设", "更新")) {
+                for (destination in listOf("专业", "上传", "预设", "更新", "关于")) {
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .clickable { navigate(destination) }.heightIn(min = 48.dp).padding(horizontal = 12.dp),
+                        .clickable {
+                            if (destination == "更新" || destination == "关于") detail = destination
+                            else navigate(destination)
+                        }.heightIn(min = 48.dp).padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        if (destination == "更新") Icon(Icons.Default.Refresh, null, Modifier.size(22.dp), tint = Gold)
-                        else ToolIcon(destination, Gold)
+                        when (destination) {
+                            "更新" -> Icon(Icons.Default.Refresh, null, Modifier.size(22.dp), tint = Gold)
+                            "关于" -> Icon(Icons.Default.Info, null, Modifier.size(22.dp), tint = Gold)
+                            else -> ToolIcon(destination, Gold)
+                        }
                         Text(when (destination) {
                             "专业" -> "专业拍摄"
                             "上传" -> "上传配置"
                             "预设" -> "管理预设"
-                            else -> "检查更新"
+                            "更新" -> "检查更新"
+                            else -> "关于"
                         }, Modifier.weight(1f).padding(horizontal = 10.dp))
-                        if (destination == "更新") Text("v" + com.labcamera.android.BuildConfig.VERSION_NAME,
+                        if (destination == "更新") Text("v" + BuildConfig.VERSION_NAME,
                             color = Muted, style = MaterialTheme.typography.labelMedium)
                         Icon(Icons.Default.KeyboardArrowRight, null, tint = Muted)
                     }
                 }
                 SectionTitle("拍摄")
+                OrientationRow(draft.orientation) { draft = draft.copy(orientation = it) }
             }
             if (all || page=="闪光灯") {
                 Text("闪光灯")
@@ -714,34 +780,30 @@ private fun SettingsDialog(page: String, navigate: (String)->Unit, current: Came
                     style = MaterialTheme.typography.bodySmall)
             }
             if (all || page=="网格") SettingSwitch("九宫格",draft.grid){ draft=draft.copy(grid=it) }
-            if (all || page=="装扮") {
-            if (all) {
-                HorizontalDivider()
-                SectionTitle("边框与水印")
-            }
-            SettingSwitch("照片框",draft.frame){draft=draft.copy(frame=it)}
-            if (draft.frame) {
-                Palette("边框颜色",draft.edge){draft=draft.copy(edge=it)}
-                Text("粗细 · ${draft.thickness}")
-                Slider(draft.thickness.toFloat(),{ draft=draft.copy(thickness=it.toInt()) },valueRange=1f..20f,steps=18)
-            }
-            SettingSwitch("编号水印",draft.mark){draft=draft.copy(mark=it)}
-            Palette("文字颜色",draft.ink){draft=draft.copy(ink=it)}
-            Palette("背景颜色",draft.paper){draft=draft.copy(paper=it)}
-            Text("水印位置", fontWeight = FontWeight.SemiBold)
-            for (row in Corner.entries.chunked(2)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (corner in row) FilterChip(selected = draft.corner == corner,
-                        onClick = { draft = draft.copy(corner = corner) }, label = { Text(corner.label) })
+            if (page == "装扮") {
+                SettingSwitch("照片框",draft.frame){draft=draft.copy(frame=it)}
+                if (draft.frame) {
+                    Palette("边框颜色",draft.edge){draft=draft.copy(edge=it)}
+                    Text("粗细 · ${draft.thickness}")
+                    Slider(draft.thickness.toFloat(),{ draft=draft.copy(thickness=it.toInt()) },valueRange=1f..20f,steps=18)
                 }
-            }
-            Text("字体大小 · ${String.format(Locale.ROOT, "%.1f", draft.fontPercent)}%")
-            Slider(draft.fontPercent, { draft = draft.copy(fontPercent = it) }, valueRange = 2f..8f)
-            SettingSwitch("显示背景", draft.background) { draft = draft.copy(background = it) }
-            Text("背景不透明度 · ${draft.opacity}%")
-            Slider(draft.opacity.toFloat(), { draft = draft.copy(opacity = it.toInt()) }, valueRange = 0f..100f,
-                enabled = draft.background)
-            SettingSwitch("附加拍摄时间", draft.date) { draft = draft.copy(date = it) }
+                SettingSwitch("编号水印",draft.mark){draft=draft.copy(mark=it)}
+                Palette("文字颜色",draft.ink){draft=draft.copy(ink=it)}
+                Palette("背景颜色",draft.paper){draft=draft.copy(paper=it)}
+                Text("水印位置", fontWeight = FontWeight.SemiBold)
+                for (row in Corner.entries.chunked(2)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (corner in row) FilterChip(selected = draft.corner == corner,
+                            onClick = { draft = draft.copy(corner = corner) }, label = { Text(corner.label) })
+                    }
+                }
+                Text("字体大小 · ${String.format(Locale.ROOT, "%.1f", draft.fontPercent)}%")
+                Slider(draft.fontPercent, { draft = draft.copy(fontPercent = it) }, valueRange = 2f..8f)
+                SettingSwitch("显示背景", draft.background) { draft = draft.copy(background = it) }
+                Text("背景不透明度 · ${draft.opacity}%")
+                Slider(draft.opacity.toFloat(), { draft = draft.copy(opacity = it.toInt()) }, valueRange = 0f..100f,
+                    enabled = draft.background)
+                SettingSwitch("附加拍摄时间", draft.date) { draft = draft.copy(date = it) }
             }
             if (all) {
             HorizontalDivider()

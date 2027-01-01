@@ -3,6 +3,8 @@ package com.labcamera.android
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.pm.ActivityInfo
+import com.labcamera.android.camera.ShotOrientation
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
@@ -44,6 +46,14 @@ class MainActivity : ComponentActivity() {
                     },
                     repository = repository,
                     capture = coordinator(applicationContext),
+                    onOrientationChange = { mode ->
+                        val target = when (mode) {
+                            ShotOrientation.SENSOR -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                            ShotOrientation.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                            ShotOrientation.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                        }
+                        if (requestedOrientation != target) requestedOrientation = target
+                    },
                     registerShutter = { shutter = it }
                 )
             }

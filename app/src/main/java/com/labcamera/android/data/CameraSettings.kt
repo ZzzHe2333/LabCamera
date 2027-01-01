@@ -1,6 +1,7 @@
 package com.labcamera.android.data
 
 import android.content.Context
+import com.labcamera.android.camera.ShotOrientation
 import org.json.JSONArray
 
 enum class Corner(val label: String, val right: Boolean, val bottom: Boolean) {
@@ -39,7 +40,8 @@ data class CameraSettings(
     val cameraId: String = "",
     val physicalId: String = "",
     val extension: Int = 0,
-    val lowLight: Boolean = true
+    val lowLight: Boolean = true,
+    val orientation: ShotOrientation = ShotOrientation.SENSOR
 )
 
 class SettingsRepository(context: Context) {
@@ -107,6 +109,7 @@ class SettingsRepository(context: Context) {
             selfie = json.optBoolean("selfie", fallback.selfie),
             extension = json.optInt("extension", fallback.extension).coerceIn(0, 2),
             lowLight = json.optBoolean("lowLight", fallback.lowLight),
+            orientation = enumValue(json.optString("orientation"), fallback.orientation),
         )
     }
     fun saveSettings(s: CameraSettings, name: String = "") {
@@ -134,6 +137,7 @@ class SettingsRepository(context: Context) {
             .put("selfie", s.selfie)
             .put("extension", s.extension)
             .put("lowLight", s.lowLight)
+            .put("orientation", s.orientation.name)
         prefs.edit().putString(if (name.isEmpty()) "current" else "preset.$name", json.toString()).apply()
     }
 
